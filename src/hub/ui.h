@@ -1,5 +1,4 @@
-// Direct2D rendering of the hub window (layout follows the design mockup:
-// https://claude.ai/artifact/8DcezW8oupDw8DLSz3iwCb). Everything is drawn in DIPs.
+// Direct2D rendering of the hub window. Everything is drawn in DIPs.
 #pragma once
 
 #include <windows.h>

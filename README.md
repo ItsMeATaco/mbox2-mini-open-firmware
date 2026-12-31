@@ -30,7 +30,9 @@ small memory chip on the board at power-up. Replace that firmware and the driver
 
 **Open firmware**
 - A standard USB Audio Class device: Windows installs it by itself as "Speakers (Mbox 2 Mini)" and
-  "Microphone (Mbox 2 Mini)". It also works on Linux with no setup (tested on Raspberry Pi OS).
+  "Line (Mbox 2 Mini)". It also works with no setup on Linux (tested on Raspberry Pi OS) and on macOS
+  ([reported on macOS 15 Sequoia](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues/5)). Mbox Hub
+  and the ASIO driver are for Windows only.
 - Nothing to install in the kernel, so Secure Boot, driver signature enforcement and Memory Integrity all
   stay on.
 - 24-bit playback and 16-bit recording at 44.1 or 48 kHz, with the clock locked to USB.
@@ -40,6 +42,8 @@ small memory chip on the board at power-up. Replace that firmware and the driver
 
 **ASIO driver**
 - Lets DAWs that want ASIO (Ableton Live, Cubase, FL Studio, Reaper and others) use the Mbox directly.
+- Offers all four channels as 32-bit samples, because some DAWs (Reaper) refuse a driver whose inputs and
+  outputs differ. The audio itself stays 16-bit in and 24-bit out.
 - Runs entirely in user mode on top of Windows' own driver: no kernel code and no test signing.
 - 13.5 ms measured round trip at a 144 sample buffer (48 kHz). That includes a fixed input safety margin
   of one buffer plus 1 ms, like a hardware interface's safety buffer. `InputMargin` = 0 (DWORD under
@@ -67,7 +71,9 @@ and you only do it once.
 
 ### What you need
 
-- An Mbox 2 Mini (the full-size Mbox 2 and the Mbox 2 Pro are different hardware and not supported)
+- An Mbox 2 Mini (the full-size Mbox 2 and the Mbox 2 Pro are different hardware and not supported). For the
+  **full-size Mbox 2** on Windows, see [mgrant0/mbox2](https://github.com/mgrant0/mbox2), a separate,
+  experimental driver project that needs no soldering and leaves the Mbox's firmware alone.
 - A Raspberry Pi with a 40-pin header (tested on a Pi 4B), a microSD card and the Pi's own power supply
 - Two thin wires about 20 cm long (30 AWG wire-wrap wire is ideal), ideally with a female jumper plug on the
   Pi end
@@ -105,6 +111,13 @@ With the board turned as in the photos (back panel at the top), solder one wire 
 - The pins are 0.65 mm apart. Tin the wire first, touch it to the outer end of the pin's foot, and add almost
   no extra solder. Check for bridges with your phone camera zoomed in.
 - Tape the wires to the board so a tug can't pull a pin.
+
+**Easier to solder:** the same two signals are on two small resistors next to U24, which are bigger than its
+pins ([tip and photo](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues/2) from penfold42).
+Solder to the right end only, since the other end of each resistor is 3.3 V:
+
+- **SDA:** R126, below U24, at the end closest to the "6" of its label.
+- **SCL:** R127, above U24, at the end closest to U24.
 
 ### 4. Connect the Pi
 
@@ -146,6 +159,20 @@ firmware, and your only way back to it.
 
 Only want to test the wiring? Add `-s -- --scan` after `sudo bash`.
 
+**No Raspberry Pi?** Any Linux computer with a 3.3 V I2C adapter can do it too.
+[penfold42 used](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues/1) a CP2112 USB adapter on a
+laptop. Wire SDA and SCL to the adapter, plug the Mbox into the same computer, and find the adapter's bus number
+with `sudo i2cdetect -l`. Then, in a clone of this repository, with `mbox2-open.bin` from the
+[latest release](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/releases/latest) and that number in
+place of `11`:
+
+```bash
+sudo python3 pi/eeprom_dump.py --bus 11 --out mbox2-backup.bin
+sudo python3 pi/eeprom_write.py --bus 11 mbox2-open.bin
+```
+
+Keep `mbox2-backup.bin`, then unplug the Mbox and plug it back in.
+
 ### 6. Put it back together
 
 Shut the Pi down with `sudo poweroff` and unplug everything. Remove the two wires (or cut them short and tape
@@ -158,7 +185,8 @@ them down), slide the board back into the case and screw the back panel on.
    removes the services, files and ASIO entry Avid's uninstaller leaves behind. Restart, then turn on
    Windows Security > Device security > Core isolation > **Memory integrity**.
 2. **Plug the Mbox into your PC.** Windows sets it up by itself as "Speakers (Mbox 2 Mini)" and
-   "Microphone (Mbox 2 Mini)". It's ready to use now.
+   "Line (Mbox 2 Mini)". It's ready to use now. Windows may start the two at different sample rates: set both to
+   48 kHz (Sound settings > the device > Format), because the Mbox has one clock for both.
 3. **Get Mbox Hub:** download `Mbox2Mini-Windows.zip` from the
    [latest release](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/releases/latest), unzip it into a
    folder you'll keep (for example `Documents\Mbox Hub`) and run `mbox2hub.exe`. The app isn't code-signed,
@@ -178,6 +206,12 @@ window:
   play. Installing anything older, **unplug and replug the Mbox afterwards**: before v0.27 a restart of the
   Mbox's chip left its converter with one channel silent or distorted until it lost power once.
 
+**Coming from firmware v0.27 or older:** update the hub first, then the firmware. Firmware v0.28 moved to its own
+USB ID ([1209:4D32](https://pid.codes/1209/4D32/)), which hubs before v1.0.3 don't recognize: they show the Mbox
+as not connected until you update them, though it plays and records as usual. Windows also sees the new ID as a
+new sound device ("Line (2- Mbox 2 Mini)" for the inputs), so choose your default devices and volume again, and
+set both the speakers and the input to the same sample rate: Windows may start them at different ones.
+
 The firmware update is written so that an interruption can't leave a half-written firmware that starts: the
 chip only becomes bootable again after the whole image is written and checked.
 
@@ -189,7 +223,8 @@ off. The check is one request to GitHub's API for the latest release; the hub se
 In your DAW's audio settings, pick the **ASIO** driver type and **Mbox 2 Mini (open firmware)**. In Ableton
 Live:
 
-- Sample rate 48000 with a buffer of 144 or 192 samples, or 44100 with 441.
+- Sample rate 48000 with a buffer of 144 or 192 samples, or 44100 with 441. If the sound crackles, try 288 or
+  more: the DAW has to finish its work within one buffer, which at 192 samples is 4 ms.
 - Driver Error Compensation **0.00 ms**: the driver reports its true latency.
 - Set recording tracks' Monitor to **Off** and listen through the Mbox's **Mix** knob for zero-latency
   monitoring.

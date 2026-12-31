@@ -30,8 +30,8 @@ if ($cmakeLists -match 'set\(MBOX2_REPOSITORY "([^"]+)"') { $repository = $Match
 if ($Publish -and -not (Test-Path $NotesFile)) { throw 'Publishing needs -NotesFile with the release text.' }
 
 Write-Host "Building $tag ..."
-$build = Join-Path $root 'build\release'   # its own tree: the everyday build's hub may be running
-& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DMBOX2_REPOSITORY=$repository" | Out-Null
+$build = Join-Path $root 'build\release'   # its own tree: the everyday build's hub may be running (--fresh: also after the project moved)
+& cmake --fresh -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DMBOX2_REPOSITORY=$repository" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 & cmake --build $build --config Release --target mbox2hub mbox2asio | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }

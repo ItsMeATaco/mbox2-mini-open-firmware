@@ -1217,7 +1217,7 @@ void App::UpdateModel() {
   if (view_ != View::Loudness && source_ == 1) {
     model_.analysis_note = !meters_.InputsNote().empty()
                                ? L"Inputs: " + meters_.InputsNote()
-                               : L"Inputs 1 and 2 as Windows records them from \"Microphone (Mbox 2 Mini)\".";
+                               : L"Inputs 1 and 2 as Windows records them from \"Line (Mbox 2 Mini)\".";
   } else {
     model_.analysis_note = !meters_.OutputNote().empty()
                                ? L"Output: " + meters_.OutputNote()
