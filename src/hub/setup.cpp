@@ -39,6 +39,8 @@ LSTATUS Set(const wchar_t* name, const std::wstring& value) {
                          static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
 }
 
+std::wstring StartupCommand() { return L"\"" + HubInstallFolder() + L"\\mbox2hub.exe\" --tray"; }
+
 }  // namespace
 
 std::wstring HubInstallFolder() {
@@ -47,6 +49,12 @@ std::wstring HubInstallFolder() {
 }
 
 std::string RegisterHub(const std::wstring& version) {
+  // "Start with Windows" set by an earlier copy, elsewhere: it starts this one from now on.
+  if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+    const std::wstring command = StartupCommand();
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, command.c_str(),
+                    static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+  }
   const std::wstring folder = HubInstallFolder(), exe = folder + L"\\mbox2hub.exe";
   ComPtr<IShellLinkW> link;
   ComPtr<IPersistFile> file;
@@ -88,7 +96,7 @@ void UnregisterHub() {
   RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
   wchar_t command[1024] = {};
   DWORD size = sizeof command;
-  const std::wstring ours = L"\"" + HubInstallFolder() + L"\\mbox2hub.exe\" --tray";
+  const std::wstring ours = StartupCommand();
   if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, command, &size) == ERROR_SUCCESS &&
       CompareStringOrdinal(command, -1, ours.c_str(), -1, TRUE) == CSTR_EQUAL) {
     RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);

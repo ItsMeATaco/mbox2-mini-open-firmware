@@ -10,7 +10,8 @@ inline constexpr wchar_t kHubWindowClass[] = L"Mbox2HubWindow";
 inline constexpr UINT kHubQuitCommand = 7;  // WM_COMMAND: the tray menu's Quit
 
 std::wstring HubInstallFolder();  // %LOCALAPPDATA%\Programs\Mbox Hub
-// The Start menu entry and the Settings > Apps entry for the hub in HubInstallFolder(). Needs COM. Empty on success.
+// The Start menu entry and the Settings > Apps entry for the hub in HubInstallFolder(). An existing "Start with Windows"
+// entry is pointed at it too. Needs COM. Empty on success.
 std::string RegisterHub(const std::wstring& version);
 // Only the version, after the hub has updated itself; does nothing for a hub that wasn't installed.
 void UpdateHubVersion(const std::wstring& version);
