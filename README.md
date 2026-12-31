@@ -8,10 +8,11 @@ New firmware for the Digidesign / Avid **Mbox 2 Mini** that turns it into a stan
 runs on Windows 11's own built-in driver. No Avid driver, no blue screens, and Secure Boot and Memory
 Integrity stay on. It comes with:
 
-- **Mbox Hub**, a small tray app with meters, analysis, health monitoring and one-click updates
-- **an ASIO driver** for DAWs such as Ableton Live, with low, accurately reported latency
+- **Mbox Hub**, a small tray app for Windows and Linux with meters, analysis, health monitoring and firmware updates
+- **an ASIO driver** for Windows DAWs such as Ableton Live, with low, accurately reported latency
 
-You install the firmware once with a Raspberry Pi and two wires. After that, every update goes over USB.
+**Installing takes about a minute over the Mbox's own USB cable.** Download the installer for Windows or Linux, open it
+and click Install: no opening the Mbox, no soldering, no Raspberry Pi.
 
 ![Mbox Hub](docs/images/hub.png)
 
@@ -31,8 +32,8 @@ small memory chip on the board at power-up. Replace that firmware and the driver
 **Open firmware**
 - A standard USB Audio Class device: Windows installs it by itself as "Speakers (Mbox 2 Mini)" and
   "Line (Mbox 2 Mini)". It also works with no setup on Linux (tested on Raspberry Pi OS) and on macOS
-  ([reported on macOS 15 Sequoia](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues/5)). Mbox Hub
-  and the ASIO driver are for Windows only.
+  ([reported on macOS 15 Sequoia](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues/5)). The installer
+  and Mbox Hub are for Windows and Linux; the ASIO driver is for Windows.
 - Nothing to install in the kernel, so Secure Boot, driver signature enforcement and Memory Integrity all
   stay on.
 - 24-bit playback and 16-bit recording at 44.1 or 48 kHz, with the clock locked to USB.
@@ -40,7 +41,7 @@ small memory chip on the board at power-up. Replace that firmware and the driver
 - Input 1 is left and input 2 is right, and Windows' AI noise suppression stays off (it would otherwise mix
   both inputs into one).
 
-**ASIO driver**
+**ASIO driver** (Windows)
 - Lets DAWs that want ASIO (Ableton Live, Cubase, FL Studio, Reaper and others) use the Mbox directly.
 - Offers all four channels as 32-bit samples, because some DAWs (Reaper) refuse a driver whose inputs and
   outputs differ. The audio itself stays 16-bit in and 24-bit out.
@@ -59,27 +60,91 @@ small memory chip on the board at power-up. Replace that firmware and the driver
 - Health at a glance: clock lock, dropouts and USB packet gaps, with a dropout log and tray notifications.
 - **Reset converters** (firmware v0.27 and later, in the window and the tray menu): restarts the Mbox's DAC
   and ADC in about 40 ms, a first thing to try before replugging when the sound or the inputs go wrong.
-- Checks GitHub for new releases, updates itself in one click, and installs new firmware over USB.
-- Installs, updates and removes the ASIO driver, and sets its buffer size.
-- Starts with Windows in the tray if you want it to. Uses about 0.5 % CPU there.
+- Checks GitHub for new releases and installs new firmware over USB. On Windows it also updates itself in one click.
+- On Windows, installs, updates and removes the ASIO driver, and sets its buffer size.
+- Starts in the tray when you log in, if you want it to. Uses about 0.5 % CPU there on Windows.
 
 ## Install
 
-The first install has to write the firmware chip directly, because Avid's firmware won't accept ours over
-USB. A Raspberry Pi does that through two wires. It takes about 30 minutes, most of it soldering,
-and you only do it once.
+![The installer](docs/images/installer.png)
+
+This is for the **Mbox 2 Mini** only: the small one, without MIDI and S/PDIF ports. The full-size Mbox 2 and the Mbox 2
+Pro are different hardware, and the full-size one looks the same to the computer, so the installer asks you to confirm
+which one you have. For the **full-size Mbox 2** on Windows, see [mgrant0/mbox2](https://github.com/mgrant0/mbox2), a
+separate, experimental driver project that leaves the Mbox's firmware alone.
+
+**Before you start:**
+
+- The installer replaces Avid's firmware and **can't make a backup of it**: Avid's firmware doesn't let itself be read
+  over USB. If you may want to go back one day, [make a backup with a Raspberry Pi](#wired-install) first.
+- Plug the Mbox straight into the computer, not through a USB hub, and don't unplug it while the firmware is being
+  written (about 20 seconds). If it loses power in that moment, it needs the [wired install](#wired-install).
+
+### Windows
+
+1. **If Avid's driver is installed**, uninstall "Avid Mbox 2 USB Drivers" in Settings > Apps and restart.
+2. Plug in the Mbox, download **`Mbox2MiniSetup-Windows.exe`** from the
+   [latest release](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/releases/latest) and open it. It isn't
+   code-signed, so Windows may show "Windows protected your PC": click **More info > Run anyway**.
+3. Tick the box to confirm that it's the Mini, click **Install** and say Yes to the administrator prompt. It installs the
+   firmware, Mbox Hub and the ASIO driver.
+4. Windows sets up the Mbox by itself as "Speakers (Mbox 2 Mini)" and "Line (Mbox 2 Mini)". It may start the two at
+   different sample rates: set both to 48 kHz (Sound settings > the device > Format), because the Mbox has one clock
+   for both.
+
+**If you had Avid's driver**, its uninstaller leaves services, files and an ASIO entry behind that can keep Memory
+Integrity off. Download `remove-avid-leftovers.ps1` from the same release and right-click it > Run with PowerShell to
+remove them. Restart, then turn on Windows Security > Device security > Core isolation > **Memory integrity**.
+
+### Linux
+
+For 64-bit PCs (x86_64) with a distribution from about 2020 or later.
+
+1. Plug in the Mbox, download **`Mbox2MiniSetup-Linux-x86_64.tar.gz`** from the
+   [latest release](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/releases/latest) and unpack it.
+2. Start `mbox2-mini-setup` in the unpacked folder: double-click it, or run `./mbox2-mini-setup` in a terminal.
+3. Tick the box to confirm that it's the Mini, click **Install** and enter your password. It installs the firmware, Mbox
+   Hub for your user, and a rule that lets the hub reach the Mbox over USB.
+
+Mbox Hub is then in the applications menu. Its meters need PulseAudio, or PipeWire with its PulseAudio part, which
+desktop distributions come with.
+
+The Linux version is new. It was tested on Debian 11 against a simulated Mbox, not yet with a real one or on every
+desktop, so please [open an issue](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues) if something is off.
+
+### Mac
+
+There's no installer for macOS. Run the one for Windows or Linux on another computer once; after that the Mbox plays and
+records on a Mac without any software.
+
+### If something goes wrong
+
+- **The installer stops with an error:** leave the Mbox plugged in and click **Try again**. As long as it keeps its
+  power, an unfinished install can still be completed. **Open log** shows the details.
+- **"This Mbox has no working firmware":** it lost power while it was being written. The chip can't be written over USB
+  any more, so use the wired install below.
+
+It accepts any Avid firmware version we could find (1.30, 1.33, 1.38, 1.40 and 1.43, tested in a simulation; 1.40 also
+on a real Mbox).
+
+To uninstall Mbox Hub, use Settings > Apps on Windows. On Linux, right-click it in the applications menu, or run
+`~/.local/share/mbox-hub/mbox-hub --uninstall`. The Mbox keeps the open firmware and works without the hub.
+
+## Wired install
+
+You only need this to repair an Mbox that shows up as TI's boot mode (USB ID 0451:3200), or to back up Avid's firmware
+before replacing it. A Raspberry Pi reads and writes the firmware chip directly through two wires. It takes about 30
+minutes, most of it soldering.
 
 ### What you need
 
-- An Mbox 2 Mini (the full-size Mbox 2 and the Mbox 2 Pro are different hardware and not supported). For the
-  **full-size Mbox 2** on Windows, see [mgrant0/mbox2](https://github.com/mgrant0/mbox2), a separate,
-  experimental driver project that needs no soldering and leaves the Mbox's firmware alone.
+- An Mbox 2 Mini
 - A Raspberry Pi with a 40-pin header (tested on a Pi 4B), a microSD card and the Pi's own power supply
 - Two thin wires about 20 cm long (30 AWG wire-wrap wire is ideal), ideally with a female jumper plug on the
   Pi end
 - A soldering iron with a fine tip, and a little flux
 - A small Phillips screwdriver
-- A Windows 11 PC
+- A computer to log in to the Pi from
 
 ### 1. Set up the Pi
 
@@ -131,7 +196,7 @@ With the Pi still off:
 
 ![Raspberry Pi pins 3 and 5](docs/images/pi-header.svg)
 
-### 5. Run the installer
+### 5. Run the Pi's installer
 
 From a terminal on your PC (Windows Terminal or PowerShell), log in to the Pi with the username and hostname
 you chose:
@@ -151,7 +216,8 @@ It takes about a minute and does everything for you:
 1. Turns on the Pi's I2C bus and checks that the chip answers. If it doesn't, it tells you what to check.
 2. **Backs up the chip** into your home folder on the Pi. It reads the whole chip twice, by majority vote,
    and only carries on if both copies match.
-3. Downloads the latest firmware, writes it and verifies the whole chip.
+3. Downloads the latest firmware, writes it and verifies the whole chip. (Only want the backup? Restore it straight away
+   with `--restore`, see [Going back to Avid's firmware](#going-back-to-avids-firmware).)
 4. Asks you to unplug and replug the Mbox's USB cable, then confirms that it starts the new firmware.
 
 At the end it prints an `scp` command to copy your backup to your PC. **Keep that file**: it's Avid's original
@@ -178,31 +244,21 @@ Keep `mbox2-backup.bin`, then unplug the Mbox and plug it back in.
 Shut the Pi down with `sudo poweroff` and unplug everything. Remove the two wires (or cut them short and tape
 them down), slide the board back into the case and screw the back panel on.
 
-### 7. Set up Windows
+### 7. Set up the computer
 
-1. **If Avid's driver is installed**, uninstall "Avid Mbox 2 USB Drivers" in Settings > Apps. Then run
-   `remove-avid-leftovers.ps1` from the download below (right-click > Run with PowerShell), which
-   removes the services, files and ASIO entry Avid's uninstaller leaves behind. Restart, then turn on
-   Windows Security > Device security > Core isolation > **Memory integrity**.
-2. **Plug the Mbox into your PC.** Windows sets it up by itself as "Speakers (Mbox 2 Mini)" and
-   "Line (Mbox 2 Mini)". It's ready to use now. Windows may start the two at different sample rates: set both to
-   48 kHz (Sound settings > the device > Format), because the Mbox has one clock for both.
-3. **Get Mbox Hub:** download `Mbox2Mini-Windows.zip` from the
-   [latest release](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/releases/latest), unzip it into a
-   folder you'll keep (for example `Documents\Mbox Hub`) and run `mbox2hub.exe`. The app isn't code-signed,
-   so Windows may show "Windows protected your PC": click **More info > Run anyway**.
-4. **For your DAW:** click the cog in Mbox Hub, then **Install** under DAW (ASIO), and say Yes to the
-   administrator prompt.
+Plug the Mbox into your computer and run the [installer for Windows or Linux](#install). It sees that the open firmware is
+already there and installs the rest.
 
 ## Updates
 
 Mbox Hub checks GitHub once a day for a new release. When there is one, a button appears at the top of its
 window:
 
-- **A new hub:** click it and the hub downloads the new version, swaps it in and restarts itself. If the
-  release brings a newer ASIO driver, the DAW (ASIO) card then shows **Update**.
+- **A new hub:** on Windows, click it and the hub downloads the new version, swaps it in and restarts itself. If the
+  release brings a newer ASIO driver, the DAW (ASIO) card then shows **Update**. On Linux, the button opens the release
+  page: download the new installer and run it over the old version.
 - **New firmware:** it's ready on the Firmware card (cog > Firmware). Click **Install**: it goes in over USB
-  in about 30 seconds, with no Pi and no wires. From firmware v0.27 on, the Mbox restarts into it ready to
+  in about 30 seconds. From firmware v0.27 on, the Mbox restarts into it ready to
   play. Installing anything older, **unplug and replug the Mbox afterwards**: before v0.27 a restart of the
   Mbox's chip left its converter with one channel silent or distorted until it lost power once.
 
@@ -215,7 +271,7 @@ set both the speakers and the input to the same sample rate: Windows may start t
 The firmware update is written so that an interruption can't leave a half-written firmware that starts: the
 chip only becomes bootable again after the whole image is written and checked.
 
-The tray icon's menu has **Check for updates now**, and **Check for updates daily** to turn the automatic check
+On Windows, the tray icon's menu has **Check for updates now**, and **Check for updates daily** to turn the automatic check
 off. The check is one request to GitHub's API for the latest release; the hub sends nothing else.
 
 ## Using it with a DAW
@@ -236,7 +292,8 @@ To remove the driver, click **Remove** on Mbox Hub's DAW (ASIO) card.
 
 ## Going back to Avid's firmware
 
-Your backup from step 5 is a complete copy of the original chip. Either:
+This needs a backup that was made with the [wired install](#wired-install) before Avid's firmware was replaced. It's a
+complete copy of the original chip. Either:
 
 - in Mbox Hub, click the cog, then **Choose image...** under Firmware, pick your backup and click
   **Install**, or
@@ -254,23 +311,31 @@ Then reinstall Avid's driver, which needs Memory Integrity turned off.
   top 16 bits of the converter's output. Playback is full 24-bit.
 - **One clock for both directions.** Set the speakers and microphone to the same sample rate in Windows'
   sound settings; Mbox Hub warns you if they differ.
-- **If the Mbox ever won't start** (for example after an interrupted first install), it shows up on USB as
-  TI's boot mode (USB ID 0451:3200) instead of the Mbox. Wire up the Pi again and rerun the installer.
+- **On Linux with PulseAudio** (used by older distributions such as Ubuntu 22.04), a program that records at one rate
+  while another plays at the other can fail to start, because of that one clock. PipeWire runs both at one rate.
+- **If the Mbox ever won't start** (for example after an install that lost power), it shows up on USB as TI's boot
+  mode (USB ID 0451:3200) instead of the Mbox. The [wired install](#wired-install) repairs it.
 
 ## Building from source
 
-**Mbox Hub and the ASIO driver:** Visual Studio 2022 (C++ workload) and CMake.
+**Windows installer, Mbox Hub and ASIO driver:** Visual Studio 2022 (C++ workload) and CMake.
 
 ```bash
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMBOX2_FIRMWARE=path/to/mbox2-open.bin
 cmake --build build --config Release
 ```
+
+The installer contains the firmware image; without `MBOX2_FIRMWARE` pointing to one, only the hub and driver are built.
+
+**Linux installer and Mbox Hub:** `tools/release/package-linux.sh path/to/mbox2-open.bin` builds the package. The script
+lists what it needs. Build on an old distribution (the releases use Debian 11) if others should run it.
 
 **Firmware:** [SDCC](https://sdcc.sourceforge.net/) 4.5.0 and Python. On Windows,
 `tools\firmware\build.ps1` builds `build\firmware\mbox2-open.bin`, and `-Install` also installs it over USB.
 On Linux, `firmware/build.sh` does the same build.
 
-**A release:** `tools\release\package.ps1` builds everything and puts the release files in `dist\`. The
+**A release:** `tools\release\package.ps1` builds everything for Windows, adds the Linux package from `dist\` and puts
+the release files in `dist\v<version>\`. The
 version comes from `project(... VERSION ...)` in `CMakeLists.txt`. A fork that publishes its own releases sets
 `-DMBOX2_REPOSITORY=owner/name`, so its hub updates from them.
 
@@ -278,13 +343,17 @@ version comes from `project(... VERSION ...)` in `CMakeLists.txt`. A fork that p
 |---|---|
 | `firmware/` | The firmware: C for the TUSB3200A's 8052 core, written from TI's documentation |
 | `src/hub/` | Mbox Hub |
+| `src/installer/` | The installer: Avid's USB update protocol, the shared window, and the Windows and Linux parts |
+| `src/ui/` | Drawing and windows for both (Direct2D on Windows; SDL and NanoVG on Linux) |
+| `src/linux/` | The Linux build, one program for installer and hub |
 | `src/asio/` | The ASIO driver (a user-mode COM DLL on WASAPI exclusive mode) and its test host |
-| `pi/` | The Raspberry Pi installer and its I2C tools |
+| `pi/` | The wired install with a Raspberry Pi, and its I2C tools |
 | `tools/` | Firmware build and USB install scripts, ASIO install scripts, Avid driver cleanup, release packaging |
 | `third_party/asiosdk/` | The three ASIO interface headers from Steinberg's ASIO SDK |
 
 ## License
 
 [GPL-3.0](LICENSE). The ASIO interface headers come from Steinberg's ASIO SDK under its GPLv3 option; ASIO is
-a trademark of Steinberg Media Technologies GmbH. This project isn't affiliated with Avid or Digidesign. Mbox
+a trademark of Steinberg Media Technologies GmbH. The Linux package contains SDL, NanoVG, libusb and the Inter and
+JetBrains Mono fonts, with their licenses in `THIRD-PARTY.txt`. This project isn't affiliated with Avid or Digidesign. Mbox
 is a trademark of Avid Technology. Opening your Mbox and rewriting its firmware is at your own risk.

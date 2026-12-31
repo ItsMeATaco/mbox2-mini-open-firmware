@@ -52,6 +52,7 @@ $files = @{
     'mbox2asio.dll'              = Join-Path $build 'src\asio\Release\mbox2asio.dll'
     'mbox2-open.bin'             = $firmware
     'Mbox2MiniSetup-Windows.exe' = Join-Path $build 'src\installer\Release\Mbox2MiniSetup.exe'
+    'remove-avid-leftovers.ps1'  = Join-Path $root 'tools\setup\remove-avid-leftovers.ps1'
 }
 foreach ($name in $files.Keys) { Copy-Item $files[$name] (Join-Path $dist $name) }
 $linux = Join-Path $root 'dist\Mbox2MiniSetup-Linux-x86_64.tar.gz'

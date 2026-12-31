@@ -25,6 +25,16 @@ endforeach()
 set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)  # simulated input
 FetchContent_MakeAvailable(sdl nanovg inter jetbrainsmono)
 
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY.txt "Software and fonts inside mbox2-mini-setup, and their licenses.\n")
+foreach(part "SDL 3.4.22|${sdl_SOURCE_DIR}/LICENSE.txt" "NanoVG|${nanovg_SOURCE_DIR}/LICENSE.txt"
+    "Inter 4.1|${inter_SOURCE_DIR}/LICENSE.txt" "JetBrains Mono 2.304|${jetbrainsmono_SOURCE_DIR}/OFL.txt")
+  string(REPLACE "|" ";" part "${part}")
+  list(GET part 0 name)
+  list(GET part 1 license)
+  file(READ ${license} text)
+  file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY.txt "\n======== ${name} ========\n\n${text}")
+endforeach()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PULSE REQUIRED libpulse)  # the headers
 

@@ -28,6 +28,7 @@ ninja -C "$WORK/build" > "$WORK/build.log" 2>&1 || { grep -v "validity error" "$
 NAME=Mbox2MiniSetup-Linux-x86_64
 rm -rf "$WORK/$NAME"; mkdir "$WORK/$NAME"
 cp "$WORK/build/src/linux/mbox2-mini-setup" src/linux/README.txt LICENSE "$WORK/$NAME/"
+{ cat "$WORK/build/src/linux/THIRD-PARTY.txt"; printf '\n======== libusb %s ========\n\n' "$USB"; cat "$WORK/libusb-$USB/COPYING"; } > "$WORK/$NAME/THIRD-PARTY.txt"
 strip "$WORK/$NAME/mbox2-mini-setup"; chmod 755 "$WORK/$NAME/mbox2-mini-setup"
 tar -C "$WORK" --owner=0 --group=0 --sort=name -czf "$OUT/$NAME.tar.gz" "$NAME"
 objdump -T "$WORK/$NAME/mbox2-mini-setup" | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -1
