@@ -17,7 +17,7 @@ namespace {
   X(pa_threaded_mainloop_new) X(pa_threaded_mainloop_free) X(pa_threaded_mainloop_start) X(pa_threaded_mainloop_stop) \
   X(pa_threaded_mainloop_lock) X(pa_threaded_mainloop_unlock) X(pa_threaded_mainloop_get_api) X(pa_context_new) \
   X(pa_context_connect) X(pa_context_disconnect) X(pa_context_unref) X(pa_context_get_state) \
-  X(pa_context_get_sink_info_list) X(pa_context_get_source_info_list) X(pa_operation_unref) X(pa_proplist_gets) \
+  X(pa_context_get_server_info) X(pa_context_get_sink_info_list) X(pa_context_get_source_info_list) X(pa_operation_unref) X(pa_proplist_gets) \
   X(pa_stream_new) X(pa_stream_connect_record) X(pa_stream_set_read_callback) X(pa_stream_peek) X(pa_stream_drop) \
   X(pa_stream_disconnect) X(pa_stream_unref) X(pa_stream_get_state)
 
@@ -60,6 +60,12 @@ struct SoundServer::State {
   pa_threaded_mainloop* loop = nullptr;
   pa_context* context = nullptr;
   int card = -1;
+  uint32_t rate_in_use = 0;  // the Mbox's, in either direction; 0 = neither is open
+  // The Mbox has one clock, and refuses a second rate while the other direction is open. PipeWire runs everything at one
+  // rate. PulseAudio picks one for each direction when it opens it, so inputs open at 44.1 kHz would keep a 48 kHz video
+  // from playing at all. It doesn't change the rate of an output that's being recorded, so there the output is opened
+  // first and held, and the inputs follow its rate.
+  enum class Server { Unknown, PulseAudio, PipeWire } server = Server::Unknown;
   Stream input, output;
   Clock::time_point last_output{}, last_read{};
   std::vector<float> taken;
@@ -70,11 +76,16 @@ struct SoundServer::State {
     return value ? std::atoi(value) == card : name && std::strstr(name, "Mbox_2_Mini");
   }
 
+  static void OnServer(pa_context*, const pa_server_info* info, void* user) {
+    State& s = *static_cast<State*>(user);
+    if (info && info->server_name) s.server = std::strstr(info->server_name, "PipeWire") ? Server::PipeWire : Server::PulseAudio;
+  }
+
   static void OnSink(pa_context*, const pa_sink_info* info, int end, void* user) {
     State& s = *static_cast<State*>(user);
     if (end) {
       s.output.name = s.output.found;
-      s.output.rate = s.output.found_rate;
+      s.output.rate = s.server == Server::PulseAudio && s.rate_in_use ? s.rate_in_use : s.output.found_rate;
     } else if (OnCard(info->proplist, info->name, s.card) && info->monitor_source_name) {
       s.output.found = info->monitor_source_name;
       s.output.found_rate = info->sample_spec.rate;
@@ -85,7 +96,7 @@ struct SoundServer::State {
     State& s = *static_cast<State*>(user);
     if (end) {
       s.input.name = s.input.found;
-      s.input.rate = s.input.found_rate;
+      s.input.rate = s.server == Server::PulseAudio ? s.output.rate : s.input.found_rate;
     } else if (info->monitor_of_sink == PA_INVALID_INDEX && OnCard(info->proplist, info->name, s.card)) {
       s.input.found = info->name;
       s.input.found_rate = info->sample_spec.rate;
@@ -124,6 +135,17 @@ struct SoundServer::State {
   }
 
   // With the loop's lock held.
+  void UpdateBoth() {
+    if (server == Server::Unknown) return;
+    Update(&output, &output_user);
+    // Not before the output is open: its rate has to stand first.
+    if (server == Server::PulseAudio && input.wanted && !input.stream && !output.name.empty() &&
+        !(output.stream && Pa().pa_stream_get_state(output.stream) == PA_STREAM_READY)) {
+      return;
+    }
+    Update(&input, &input_user);
+  }
+
   void Update(Stream* s, std::pair<State*, Stream*>* user) {
     const bool broken = s->stream && !PA_STREAM_IS_GOOD(Pa().pa_stream_get_state(s->stream));
     if (s->stream && (broken || !s->wanted || s->name != s->open_name || s->rate != s->open_rate)) CloseStream(s);
@@ -136,8 +158,8 @@ struct SoundServer::State {
     pa_buffer_attr buffer;
     std::memset(&buffer, 0xFF, sizeof buffer);
     buffer.fragsize = s->rate / 50 * 2 * sizeof(float);  // 20 ms
-    // Watching the output must not keep the Mbox playing silence.
-    const int flags = PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY | (s->monitor ? PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND : 0);
+    // Watching the output needn't keep the Mbox playing silence, but on PulseAudio it does, to hold the rate (see `server`).
+    const int flags = PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY | (s->monitor && server == Server::PipeWire ? PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND : 0);
     Pa().pa_stream_set_read_callback(s->stream, OnAudio, user);
     if (Pa().pa_stream_connect_record(s->stream, s->name.c_str(), &buffer, static_cast<pa_stream_flags_t>(flags)) < 0) CloseStream(s);
   }
@@ -152,6 +174,7 @@ struct SoundServer::State {
       Pa().pa_context_unref(context);
       context = nullptr;
     }
+    server = Server::Unknown;
     Pa().pa_threaded_mainloop_unlock(loop);
   }
 };
@@ -173,7 +196,7 @@ SoundServer::~SoundServer() {
   Pa().pa_threaded_mainloop_free(state_->loop);
 }
 
-void SoundServer::Refresh(int card) {
+void SoundServer::Refresh(int card, uint32_t rate_in_use) {
   State& s = *state_;
   if (!s.loop) return;
   Pa().pa_threaded_mainloop_lock(s.loop);
@@ -183,6 +206,7 @@ void SoundServer::Refresh(int card) {
 
   Pa().pa_threaded_mainloop_lock(s.loop);
   s.card = card;
+  s.rate_in_use = rate_in_use;
   if (!s.context) {
     s.context = Pa().pa_context_new(Pa().pa_threaded_mainloop_get_api(s.loop), "Mbox Hub");
     if (s.context && Pa().pa_context_connect(s.context, nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) < 0) {
@@ -197,13 +221,13 @@ void SoundServer::Refresh(int card) {
   } else {
     s.input.found.clear();
     s.output.found.clear();
+    if (s.server == State::Server::Unknown) {
+      if (pa_operation* o = Pa().pa_context_get_server_info(s.context, State::OnServer, &s)) Pa().pa_operation_unref(o);
+    }
     if (pa_operation* o = Pa().pa_context_get_sink_info_list(s.context, State::OnSink, &s)) Pa().pa_operation_unref(o);
     if (pa_operation* o = Pa().pa_context_get_source_info_list(s.context, State::OnSource, &s)) Pa().pa_operation_unref(o);
   }
-  if (s.context) {
-    s.Update(&s.input, &s.input_user);
-    s.Update(&s.output, &s.output_user);
-  }
+  if (s.context) s.UpdateBoth();
   Pa().pa_threaded_mainloop_unlock(s.loop);
 }
 
@@ -213,10 +237,7 @@ void SoundServer::SetWanted(bool inputs, bool output) {
   Pa().pa_threaded_mainloop_lock(s.loop);
   s.input.wanted = inputs;
   s.output.wanted = output;
-  if (s.context) {
-    s.Update(&s.input, &s.input_user);
-    s.Update(&s.output, &s.output_user);
-  }
+  if (s.context) s.UpdateBoth();
   Pa().pa_threaded_mainloop_unlock(s.loop);
 }
 

@@ -16,7 +16,7 @@ class SoundServer {
   SoundServer();
   ~SoundServer();
   // Finds the Mbox's sink and source by its ALSA card; call about once a second. -1: no Mbox.
-  void Refresh(int card);
+  void Refresh(int card, uint32_t rate_in_use);
   void SetWanted(bool inputs, bool output);
   // As EndpointMeters::Read: peaks since the last call (In 1, In 2, Out 1, Out 2), and the audio itself.
   void Read(float peaks[4], const Tap& output, const Tap& inputs);

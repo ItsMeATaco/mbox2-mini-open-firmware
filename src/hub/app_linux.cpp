@@ -419,7 +419,8 @@ void HubApp::Second() {
   for (const UsbDevice& device : FindMboxes()) {
     if (IsOpenFirmware(device)) card = SoundCard(device);
   }
-  sound_.Refresh(card);
+  const int play = status_.system_play_rate, record = status_.system_rec_rate;
+  sound_.Refresh(card, static_cast<uint32_t>(play ? play : record));
   const Uint64 now = SDL_GetTicks();
   if (!snapshot_ && settings_.Number("check_for_updates", 1) && now >= kFirstCheckMs &&
       (!last_check_ || now - last_check_ >= kCheckIntervalMs)) {

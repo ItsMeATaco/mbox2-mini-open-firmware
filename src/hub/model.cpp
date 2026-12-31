@@ -267,7 +267,7 @@ void FillModel(const ModelInput& in, UiModel* model) {
   if (open && s.counters_old) {
     m.log_empty += L" Watching for them needs firmware v0.23 or later.";
   }
-  m.log_footer = L"Counters checked every second \x00B7 full log in " + in.log_name;
+  m.log_footer = L"Checked every second \x00B7 full log in " + in.log_name;
 
   // ---- Analysis captions
   if (m.view != View::Loudness && m.source == 1) {
