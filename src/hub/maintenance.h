@@ -50,7 +50,7 @@ class MaintenanceLink {
   WINUSB_INTERFACE_HANDLE usb_ = nullptr;
 };
 
-// Reads a string descriptor of the USB device `device_instance` (e.g. USB\VID_1209&PID_0001\5&...)
+// Reads a string descriptor of the USB device `device_instance` (e.g. USB\VID_1209&PID_4D32\5&...)
 // through its parent hub, as USBView does.
 DWORD ReadStringThroughHub(const std::wstring& device_instance, uint8_t index, std::wstring* text);
 

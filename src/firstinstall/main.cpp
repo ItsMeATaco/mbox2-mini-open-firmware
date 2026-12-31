@@ -25,7 +25,8 @@ const wchar_t kRuntime[] = L"USB\\VID_0DBA&PID_3000";         // Avid's firmware
 const wchar_t kRuntimeDfu[] = L"USB\\VID_0DBA&PID_3000&MI_00";  // its DFU interface
 const wchar_t kUpdate[] = L"USB\\VID_0DBA&PID_3001";          // Avid's update mode
 const wchar_t kUpdateDfu[] = L"USB\\VID_0DBA&PID_3001&MI_00";
-const wchar_t kOpen[] = L"USB\\VID_1209&PID_0001";            // the open firmware
+const wchar_t* const kOpen[] = {L"USB\\VID_1209&PID_4D32",     // the open firmware from v0.28
+                                L"USB\\VID_1209&PID_0001"};    // and up to v0.27
 const wchar_t kTiBoot[] = L"USB\\VID_0451&PID_3200";          // TI's boot ROM: the EEPROM didn't load
 constexpr uint16_t kMiniRevision = 0x0140;                    // the one Mini checked so far reports 1.40
 constexpr uint32_t kSignature = 0x04513200;
@@ -155,6 +156,13 @@ bool LoadImage(const std::wstring& path, std::vector<uint8_t>* image, std::strin
 
 std::vector<fi::UsbNode> Nodes(const wchar_t* id) { return fi::FindNodes(id); }
 
+std::vector<fi::UsbNode> OpenNodes() {
+  for (const wchar_t* id : kOpen) {
+    if (auto nodes = Nodes(id); !nodes.empty()) return nodes;
+  }
+  return {};
+}
+
 const char kRemoveAvid[] =
     "  1. Settings > Apps > Installed apps: uninstall \"Avid Mbox 2 USB Drivers\" (on older PCs it may be called\n"
     "     \"Digidesign Mbox 2\"). If it isn't listed, go on with 2.\n"
@@ -255,13 +263,13 @@ int ReportAfterReplug() {
   bool gone = false;
   for (int second = 0; second < 300; ++second) {
     const bool update = !Nodes(kUpdate).empty(), runtime = !Nodes(kRuntime).empty();
-    if (!update && !runtime && Nodes(kOpen).empty()) gone = true;
+    if (!update && !runtime && OpenNodes().empty()) gone = true;
     if (gone || second > 20) {
-      if (!Nodes(kOpen).empty()) {
+      if (!OpenNodes().empty()) {
         Sleep(3000);  // let Windows bind its drivers
-        auto open = Nodes(kOpen);
+        auto open = OpenNodes();
         Say("\nDONE: the Mbox started the open firmware (%s, firmware %x.%02x).\n",
-            open.empty() ? "1209:0001" : fi::Narrow(open[0].instance).c_str(),
+            open.empty() ? "1209:4D32" : fi::Narrow(open[0].instance).c_str(),
             open.empty() ? 0 : open[0].revision >> 8, open.empty() ? 0 : open[0].revision & 0xFF);
         Say("It's now a standard USB audio device (\"Mbox 2 Mini\"). Mbox Hub, from the project's GitHub releases,\n"
             "shows its meters and installs later updates over USB.\n");
@@ -326,8 +334,8 @@ int wmain(int argc, wchar_t** argv) {
   Say("Firmware image: %s, %zu bytes, header version %u\n", fi::Narrow(image_path).c_str(), image.size(), image[5]);
 
   // What's plugged in.
-  if (!Nodes(kOpen).empty()) {
-    Say("An Mbox already runs the open firmware (1209:0001): update it with Mbox Hub instead.\n");
+  if (!OpenNodes().empty()) {
+    Say("An Mbox already runs the open firmware: update it with Mbox Hub instead.\n");
     return Finish(0);
   }
   if (!Nodes(kTiBoot).empty()) {

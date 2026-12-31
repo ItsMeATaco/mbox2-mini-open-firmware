@@ -20,7 +20,7 @@ version or the contents. So there are three possible outcomes:
 
 | Outcome | What you see | Then |
 |---|---|---|
-| It works | The Mbox restarts as "Mbox 2 Mini", USB ID 1209:0001 | Use it (below) |
+| It works | The Mbox restarts as "Mbox 2 Mini", USB ID 1209:4d32 | Use it (below) |
 | Avid's update mode refuses the file | An error, and the Mbox comes back on Avid's firmware (0dba:3000) and works as before | Send the log; maybe try the second file (below) |
 | It takes the file but the result doesn't start | The Mbox shows up as 0451:3200 (TI's boot mode), or not at all | Only the wired install (two soldered wires and a Raspberry Pi, see the main README) brings it back |
 
@@ -70,7 +70,7 @@ Afterwards it removes the quirk and restarts the service. If fwupdtool asks whic
 Mbox 2.
 
 fwupdtool may report an error at the very end, because the Mbox comes back with a different USB ID
-(1209:0001) than the one it was waiting for. The script's own check after that is what counts.
+(1209:4d32) than the one it was waiting for. The script's own check after that is what counts.
 
 ### By hand, without the script
 

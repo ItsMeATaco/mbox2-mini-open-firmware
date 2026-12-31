@@ -38,8 +38,16 @@ fi
 
 # 1. Exactly one Mbox, on Avid's firmware. Whether it's a Mini only the user can tell (step 2): the full-size
 # Mbox 2 runs the same firmware with the same USB ID.
-if lsusb -d 1209:0001 >/dev/null 2>&1; then
-    lsusb -d 1209:0001
+# The open firmware's USB ID, if it's there: 1209:4d32 from v0.28, 1209:0001 up to v0.27.
+open_id() {
+    local id
+    for id in 1209:4d32 1209:0001; do
+        if lsusb -d "$id" >/dev/null 2>&1; then echo "$id"; return 0; fi
+    done
+    return 1
+}
+if id=$(open_id); then
+    lsusb -d "$id"
     fail "an Mbox already runs the open firmware: update it over USB instead (README.md)"
 fi
 lsusb -d 0451:3200 >/dev/null 2>&1 && fail "a TUSB3200 is in TI's boot mode (0451:3200): its firmware chip doesn't load; only the wired install fixes that"
@@ -102,12 +110,12 @@ echo "$tool exit status: $status"
 # 4. Did it come back as the open firmware?
 echo "Waiting up to 30 s for the Mbox to restart..."
 for _ in $(seq 30); do
-    lsusb -d 1209:0001 >/dev/null 2>&1 && break
+    open_id >/dev/null && break
     sleep 1
 done
 echo
-if lsusb -d 1209:0001 >/dev/null 2>&1; then
-    lsusb -v -d 1209:0001 2>/dev/null | grep -E "idVendor|idProduct|bcdDevice|iManufacturer|iProduct" | sed 's/^/  /'
+if id=$(open_id); then
+    lsusb -v -d "$id" 2>/dev/null | grep -E "idVendor|idProduct|bcdDevice|iManufacturer|iProduct" | sed 's/^/  /'
     echo
     echo "DONE: the Mbox runs the open firmware. Unplug it, wait 15 s, and plug it back in before listening."
 elif lsusb -d 0dba:3000 >/dev/null 2>&1; then

@@ -1,9 +1,9 @@
 // How the hub recognizes the Mbox with the open firmware on USB.
 //
-// The firmware's USB ID is pid.codes' shared test ID 1209:0001 (firmware/src/descriptors.c), which other
-// people's test gadgets carry too, so a match also needs the product name the firmware reports. A later
-// firmware moves to a PID of its own: the list keeps every ID a release has used, so the hub still finds
-// the Mbox after its usual USB update switches the firmware to the other one.
+// From v0.28 the firmware has a USB ID of its own, 1209:4D32 from pid.codes (firmware/src/descriptors.c). Up to
+// v0.27 it used pid.codes' shared test ID 1209:0001, which other people's test gadgets carry too, so a match also
+// needs the product name the firmware reports. The list keeps every ID a release has used, so the hub finds the
+// Mbox before and after the USB update that switches it from one to the other.
 #pragma once
 
 #include <windows.h>
@@ -17,8 +17,8 @@ struct UsbId {
 };
 
 inline constexpr UsbId kOpenFirmwareIds[] = {
-    {0x1209, 0x0001},  // pid.codes' test PID: firmware up to v0.26
-    // {0x1209, 0x4D32},  // requested from pid.codes for this project; add it once granted
+    {0x1209, 0x4D32},  // this project's own (pid.codes/1209/4D32): firmware v0.28 and later
+    {0x1209, 0x0001},  // pid.codes' test PID: firmware up to v0.27
 };
 
 // The firmware's product string (iProduct), which Windows keeps as the device's bus-reported description.

@@ -12,9 +12,9 @@ REPO=ItsMeATaco/mbox2-mini-open-firmware
 RAW=https://raw.githubusercontent.com/$REPO/main/pi
 FIRMWARE_URL=https://github.com/$REPO/releases/latest/download/mbox2-open.bin
 # The open firmware's USB IDs (vendor:product, lower case as in sysfs), every one a release has used.
-# 1209:0001 is pid.codes' shared test ID, which other test gadgets carry too, so mbox_state also checks the
-# product name. Add the firmware's own PID here once pid.codes grants it (requested: 1209:4d32).
-OPEN_IDS=(1209:0001)
+# 1209:4d32 is its own (v0.28 and later). 1209:0001 (up to v0.27) is pid.codes' shared test ID, which other
+# test gadgets carry too, so mbox_state also checks the product name.
+OPEN_IDS=(1209:4d32 1209:0001)
 
 usage() {
   cat <<'EOF'

@@ -15,8 +15,8 @@
 #define LE32(x) ((x) & 0xFF), (((x) >> 8) & 0xFF), 0, 0     /* values below 64 K */
 
 #define VENDOR_ID      0x1209   /* pid.codes */
-#define PRODUCT_ID     0x0001   /* pid.codes test PID, for private testing */
-#define DEVICE_RELEASE 0x0027   /* bcdDevice: open firmware v0.27 (DAC reset after the clocks start) */
+#define PRODUCT_ID     0x4D32   /* this firmware's own PID (pid.codes/1209/4D32); up to v0.27 the test PID 0x0001 */
+#define DEVICE_RELEASE 0x0028   /* bcdDevice: open firmware v0.28 (its own USB product ID) */
 #define RATES          2, LE24(44100), LE24(48000)  /* bSamFreqType 2: discrete rates, one clock for both (main.c) */
 #define MAX_PACKET     294      /* 49 frames x 2 channels x 3 bytes: 48 kHz plus adaptive headroom (44.1 kHz: 44-45) */
 #define REC_MAX_PACKET 196      /* 49 frames x 2 channels x 2 bytes (16-bit: see audio.c) */
