@@ -141,7 +141,7 @@ class Ui {
 
   // Smallest client size (in DIPs) at which the layout fits, with the side column open or closed.
   static constexpr float MinWidth(bool side_open) { return side_open ? 940.0f : 640.0f; }
-  static constexpr float MinHeight(bool side_open) { return side_open ? 850.0f : 560.0f; }
+  static constexpr float MinHeight(bool side_open, bool daw = true) { return side_open && daw ? 850.0f : 560.0f; }
   // What the side column adds to the width: the column and the gap before it.
   static constexpr float kSideWidth = 356.0f;
 

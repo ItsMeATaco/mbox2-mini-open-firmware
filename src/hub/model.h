@@ -18,9 +18,11 @@ struct ModelInput {
   const std::string& image_problem;  // empty: usable
   std::wstring log_name;             // the dropout log's file name
   bool inputs_live = false, outputs_found = false;
-  std::wstring inputs_note, output_note;  // why they're off, or empty
+  std::wstring inputs_note = {}, output_note = {};  // why they're off, or empty
 };
 
 int FirmwareNumber(uint16_t bcd);  // 0x0028 is 28, as FirmwareImage::version counts
 // model->view, source and smoothing are read, not written.
 void FillModel(const ModelInput& input, UiModel* model);
+// What to ask before installing `image` over the firmware `installed` (bcdDevice).
+std::wstring InstallQuestion(const FirmwareImage& image, const std::wstring& path, uint16_t installed);

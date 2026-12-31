@@ -133,6 +133,7 @@ void InstallerApp::Tick() {
 void InstallerApp::Start() {
   flash_ = found_.mode != Mode::Open;
   have_flash_ = have_system_ = flash_ok_ = system_ok_ = false;
+  untouched_ = false;
   error_.clear();
   percent_ = 0;
   step_ = Step::Checking;
@@ -189,7 +190,8 @@ void InstallerApp::Line(const std::string& line) {
       text_.clear();
     } else {
       error_ = Wide(line.substr(6 + used));
-      rows_[0].note = o == Outcome::Untouched ? L"not changed" : L"not finished";
+      untouched_ = o == Outcome::Untouched;
+      rows_[0].note = untouched_ ? L"not changed" : L"not finished";
     }
   } else if (line.rfind("system ", 0) == 0) {
     have_system_ = true;
@@ -202,18 +204,19 @@ void InstallerApp::Line(const std::string& line) {
 void InstallerApp::Finish() {
   if (flash_ && !have_flash_) {
     rows_[0].mark = Mark::Failed;
-    error_ = L"The installer's helper stopped before it was done. Leave the Mbox plugged in and try again.";
+    error_ = Wide(platform_.StoppedText());
+    untouched_ = platform_.Refused();
   }
   if (!have_system_ && flash_ && !flash_ok_) {
     rows_[2].mark = Mark::Skipped;
   } else if (!have_system_) {
     rows_[2].mark = Mark::Failed;
-    if (error_.empty()) error_ = L"The installer's helper stopped before it was done.";
+    if (error_.empty()) error_ = Wide(platform_.StoppedText());
   }
   if (flash_ && !flash_ok_) {  // the Mbox comes first: no hub for one it can't use yet
     rows_[1].mark = Mark::Skipped;
     page_ = Page::Failed;
-    title_ = L"The Mbox isn't done yet";
+    title_ = untouched_ ? L"The Mbox wasn't changed" : L"The Mbox isn't done yet";
     text_ = error_;
     return;
   }

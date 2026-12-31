@@ -29,6 +29,9 @@ constexpr wchar_t kNoLinkInstall[] =
     L"Needs the maintenance interface, which Windows didn't load (code %lu): unplug and replug the Mbox.";
 constexpr wchar_t kAvidNote[] =
     L"Avid's original firmware: afterwards the Mbox needs Avid's driver again, and this hub can't reach it.";
+constexpr wchar_t kAvidQuestion[] =
+    L". Afterwards the Mbox needs Avid's driver again (which needs Memory Integrity off), and this hub can't reach it any "
+    L"more. The Mbox 2 Mini installer can put the open firmware back.";
 constexpr wchar_t kInputsSource[] =
     L"Inputs 1 and 2 as Windows records them from \"Line (Mbox 2 Mini)\".";
 constexpr wchar_t kOutputSource[] =
@@ -52,6 +55,8 @@ constexpr wchar_t kNoLinkInstall[] =
     L"This user may not change the Mbox's firmware yet: run the Mbox 2 Mini installer again to allow it.";
 constexpr wchar_t kAvidNote[] =
     L"Avid's original firmware: afterwards this hub can't reach the Mbox.";
+constexpr wchar_t kAvidQuestion[] =
+    L". Afterwards this hub can't reach the Mbox any more. The Mbox 2 Mini installer can put the open firmware back.";
 constexpr wchar_t kInputsSource[] =
     L"Inputs 1 and 2 as the sound server records them from the Mbox.";
 constexpr wchar_t kOutputSource[] =
@@ -274,4 +279,19 @@ void FillModel(const ModelInput& in, UiModel* model) {
                                ? L"Output: " + in.output_note
                                : kOutputSource;
   }
+}
+
+std::wstring InstallQuestion(const FirmwareImage& image, const std::wstring& path, uint16_t installed) {
+  std::wstring text = L"Install firmware " + Version(image.version) + L" on the Mbox?\n\n" + FileName(path) +
+                      L", " + Grouped(image.size) + L" bytes of code, replacing " + Bcd(installed) +
+                      L".\n\nIt takes about 30 seconds. Keep the Mbox plugged in until the hub says it's done. Sound "
+                      L"may crackle while it writes and " +
+                      (image.NeedsReplug() ? L"stops when the Mbox reboots; then unplug and replug it."
+                                            : L"stops for a few seconds while the Mbox reboots.");
+  if (image.avid) {
+    text = L"Put Avid's firmware " + Version(image.version) + L" back on the Mbox?\n\n" + FileName(path) +
+           L" replaces the open firmware " + Bcd(installed) +
+           kAvidQuestion + L"\n\nIt takes about 30 seconds. Keep the Mbox plugged in until the hub says it's done, then unplug and replug it.";
+  }
+  return text;
 }

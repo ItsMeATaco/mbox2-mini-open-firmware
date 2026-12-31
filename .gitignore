@@ -22,6 +22,7 @@
 !/src/hub/
 !/src/asio/
 !/src/installer/
+!/src/linux/
 !/src/ui/
 
 /tools/*

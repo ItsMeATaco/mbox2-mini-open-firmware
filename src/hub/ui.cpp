@@ -130,7 +130,7 @@ void Ui::Draw(Canvas& canvas, const UiModel& m, Hit hover) {
   canvas.Clear(kBg);
   const PointF size = canvas.Size();
   const float W = std::max(size.x, MinWidth(m.side_open));
-  const float H = std::max(size.y, MinHeight(m.side_open));
+  const float H = std::max(size.y, MinHeight(m.side_open, m.show_daw));
   for (auto& r : hit_) r = Rect(0, 0, 0, 0);
 
   // ---- Header

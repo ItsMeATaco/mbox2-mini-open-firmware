@@ -211,9 +211,13 @@ void DeviceLink::Poll() {
   if (maintenance != Maintenance::Ready) error = probe_->ReadString(pnp.instance, kCountersString, &counters);
   if (maintenance != last_maintenance_) {
     if (maintenance == Maintenance::NotLoaded) {
+#ifdef _WIN32
       log_(Printf("Windows didn't load the Mbox's maintenance interface (Device Manager code %lu); "
                   "replugging the Mbox usually fixes it",
                   pnp.maintenance_problem));
+#else
+      log_("This user may not use the Mbox's maintenance channel; the installer's USB rule allows it");
+#endif
     }
     if (maintenance == Maintenance::Ready && last_maintenance_ != Maintenance::Missing) {
       log_("Maintenance interface ready");
@@ -347,7 +351,7 @@ void DeviceLink::TakeCounters(const std::wstring& text, Time now, bool playing) 
       rate = d_missed / dt;
       usual = usual_rate;
     }
-    // Judged only while Windows was playing at both ends of the interval, and only with a dropout callback.
+    // Judged only while the system was playing at both ends of the interval, and only with a dropout callback.
     if (on_dropout_ && streaming && dt > 0.1 && playing && p.playing) {
       bad = d_missed > 2.0 * usual_rate * dt + kMissedMargin || d_ovf > 0;
       if (!bad) {
@@ -406,7 +410,7 @@ void DeviceLink::TakeCounters(const std::wstring& text, Time now, bool playing) 
 std::string DeviceLink::RunText(double last_dt) const {
   std::string text;
   if (run_.all_missing && run_.missed) {
-    text = Printf("no packets for %.0f s while Windows was playing", run_.seconds);
+    text = Printf("no packets for %.0f s during playback", run_.seconds);
   } else if (run_.missed > 2.0 * run_.usual * run_.seconds + kMissedMargin) {
     text = run_.polls == 1 ? Printf("%d frames without a packet in %.1f s (usually %.0f)", run_.missed, last_dt,
                                     run_.usual * last_dt)

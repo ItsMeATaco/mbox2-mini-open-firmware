@@ -267,29 +267,6 @@ const ReleaseAsset* Release::Asset(const wchar_t* name) const {
   return nullptr;
 }
 
-int CompareVersions(const std::wstring& a, const std::wstring& b) {
-  auto numbers = [](const std::wstring& text) {
-    std::vector<unsigned long> parts;
-    for (size_t i = 0; i < text.size();) {
-      if (iswdigit(text[i])) {
-        size_t end = i;
-        while (end < text.size() && iswdigit(text[end])) ++end;
-        parts.push_back(wcstoul(text.substr(i, end - i).c_str(), nullptr, 10));
-        i = end;
-      } else {
-        ++i;
-      }
-    }
-    return parts;
-  };
-  std::vector<unsigned long> x = numbers(a), y = numbers(b);
-  for (size_t i = 0; i < std::max(x.size(), y.size()); ++i) {
-    unsigned long p = i < x.size() ? x[i] : 0, q = i < y.size() ? y[i] : 0;
-    if (p != q) return p < q ? -1 : 1;
-  }
-  return 0;
-}
-
 namespace {
 
 std::wstring Trim(const std::wstring& text) {

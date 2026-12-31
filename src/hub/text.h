@@ -14,3 +14,5 @@ std::wstring Grouped(unsigned value);  // "6,989"
 std::wstring Version(unsigned version);  // 28: "v0.28"
 std::wstring Bcd(unsigned bcd);          // 0x0028: "v0.28"
 std::wstring FileName(const std::wstring& path);
+// <0, 0 or >0 as a is older, the same or newer, comparing the dotted numbers in "v1.2.3" or "1.2".
+int CompareVersions(const std::wstring& a, const std::wstring& b);

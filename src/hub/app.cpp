@@ -1077,19 +1077,7 @@ void App::Install() {
     Repaint();
     return;
   }
-  std::wstring text = L"Install firmware " + Version(image_.version) + L" on the Mbox?\n\n" + FileName(image_path_) +
-                      L", " + Grouped(image_.size) + L" bytes of code, replacing " + Bcd(status_.firmware) +
-                      L".\n\nIt takes about 30 seconds. Keep the Mbox plugged in until the hub says it's done. Sound "
-                      L"may crackle while it writes and " +
-                      (image_.NeedsReplug() ? L"stops when the Mbox reboots; then unplug and replug it."
-                                            : L"stops for a few seconds while the Mbox reboots.");
-  if (image_.avid) {
-    text = L"Put Avid's firmware " + Version(image_.version) + L" back on the Mbox?\n\n" + FileName(image_path_) +
-           L" replaces the open firmware " + Bcd(status_.firmware) +
-           L". Afterwards the Mbox needs Avid's driver again (which needs Memory Integrity off), and this hub can't "
-           L"reach it any more: the open firmware can only go back on with the Raspberry Pi.\n\nIt takes about 30 "
-           L"seconds. Keep the Mbox plugged in until the hub says it's done, then unplug and replug it.";
-  }
+  const std::wstring text = InstallQuestion(image_, image_path_, status_.firmware);
   if (MessageBoxW(hwnd_, text.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
   if (link_.StartInstall(image_)) {
     install_state_ = DeviceLink::Install::State::Running;

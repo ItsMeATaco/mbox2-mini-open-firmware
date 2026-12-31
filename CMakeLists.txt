@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.18)
 # The release version: the hub compares it with the tag of the latest GitHub release.
 project(mbox2 VERSION 1.0.3 LANGUAGES CXX)
 
@@ -32,3 +32,8 @@ endif()
 # The installer: the open firmware on a stock Mbox 2 Mini without wires, through Avid's own USB update (DFU) mode, and
 # Mbox Hub and the ASIO driver on the computer.
 add_subdirectory(src/installer)
+
+# On Linux the installer and the hub are one program (src/installer/app_linux.cpp).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_subdirectory(src/linux)
+endif()

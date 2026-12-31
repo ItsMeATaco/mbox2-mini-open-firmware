@@ -24,6 +24,9 @@ class Platform {
   virtual bool StartWorker(bool flash, std::string* error) = 0;
   // The worker's new lines. False once it has ended and everything was read.
   virtual bool ReadWorker(std::vector<std::string>* lines) = 0;
+  // For the user, when it ended without saying how the job went.
+  virtual bool Refused() const { return false; }  // it never ran: permission was refused
+  virtual std::string StoppedText() const { return "The installer's helper stopped before it was done. Leave the Mbox plugged in and try again."; }
   virtual std::string InstallHub() = 0;  // for this user; empty when it worked
   virtual std::string LaunchHub() = 0;
   virtual void OpenLog() = 0;
@@ -67,6 +70,7 @@ class InstallerApp : public WindowHost {
   Page page_ = Page::Ready;
   Found found_;
   bool confirmed_ = false;  // it's the Mini
+  bool untouched_ = false;  // the install failed before it changed anything on the Mbox
   bool flash_ = false;
   Step step_ = Step::Checking;
   int percent_ = 0, ticks_ = 0;

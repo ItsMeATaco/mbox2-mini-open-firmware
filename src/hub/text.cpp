@@ -1,8 +1,11 @@
 #include "hub/text.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cwchar>
+#include <cwctype>
+#include <vector>
 
 std::wstring Widen(const std::string& utf8) {
   std::wstring out;
@@ -77,4 +80,27 @@ std::wstring FileName(const std::wstring& path) {
   const size_t slash = path.find_last_of(L'/');
 #endif
   return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+int CompareVersions(const std::wstring& a, const std::wstring& b) {
+  auto numbers = [](const std::wstring& text) {
+    std::vector<unsigned long> parts;
+    for (size_t i = 0; i < text.size();) {
+      if (iswdigit(text[i])) {
+        size_t end = i;
+        while (end < text.size() && iswdigit(text[end])) ++end;
+        parts.push_back(wcstoul(text.substr(i, end - i).c_str(), nullptr, 10));
+        i = end;
+      } else {
+        ++i;
+      }
+    }
+    return parts;
+  };
+  std::vector<unsigned long> x = numbers(a), y = numbers(b);
+  for (size_t i = 0; i < std::max(x.size(), y.size()); ++i) {
+    unsigned long p = i < x.size() ? x[i] : 0, q = i < y.size() ? y[i] : 0;
+    if (p != q) return p < q ? -1 : 1;
+  }
+  return 0;
 }
