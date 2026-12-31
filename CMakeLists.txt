@@ -20,9 +20,6 @@ if(WIN32)
   add_subdirectory(src/hub)
 endif()
 
-# The first install on a stock Mbox 2 Mini without wires, through Avid's own USB update (DFU) mode.
-add_subdirectory(src/installer)
-
 # ASIO driver for DAWs and its test host. Needs the interface headers from Steinberg's ASIO SDK, which this
 # repository carries in third_party/asiosdk/common (GPLv3 option of the SDK's license).
 set(ASIO_SDK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/asiosdk CACHE PATH "Steinberg ASIO SDK (the folder holding common/asio.h)")
@@ -31,3 +28,7 @@ if(WIN32 AND EXISTS ${ASIO_SDK_DIR}/common/asio.h)
 elseif(WIN32)
   message(STATUS "ASIO SDK not found in ${ASIO_SDK_DIR}: skipping the ASIO driver")
 endif()
+
+# The installer: the open firmware on a stock Mbox 2 Mini without wires, through Avid's own USB update (DFU) mode, and
+# Mbox Hub and the ASIO driver on the computer.
+add_subdirectory(src/installer)

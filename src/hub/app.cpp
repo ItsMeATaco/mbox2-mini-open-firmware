@@ -13,6 +13,7 @@
 // Run by the hub itself:
 //   mbox2hub.exe --install-asio DLL --result FILE   elevated: install and register the ASIO driver
 //   mbox2hub.exe --uninstall-asio --result FILE     elevated: remove it
+//   mbox2hub.exe --uninstall                        from Settings > Apps: remove the installed hub
 //   mbox2hub.exe --after-update PID                 the updated hub, started by the old one before it quits
 
 #include <windows.h>
@@ -41,13 +42,14 @@
 #include "hub/device_link.h"
 #include "hub/eeprom.h"
 #include "hub/meters.h"
+#include "hub/setup.h"
 #include "hub/ui.h"
 #include "ui/canvas_d2d.h"
 #include "hub/update.h"
 
 namespace {
 
-constexpr wchar_t kClassName[] = L"Mbox2HubWindow";
+constexpr const wchar_t* kClassName = kHubWindowClass;
 constexpr wchar_t kTitle[] = L"Mbox Hub";
 constexpr wchar_t kSettingsKey[] = L"Software\\Mbox2Hub";
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -90,7 +92,7 @@ enum MenuId : UINT {
   kMenuResetConverters,
   kMenuCheckUpdates,
   kMenuAutoUpdates,
-  kMenuQuit
+  kMenuQuit = kHubQuitCommand
 };
 
 std::wstring LocalAppDataDir() {
@@ -1850,6 +1852,45 @@ void App::TrayMenu() {
 
 }  // namespace
 
+// Settings > Apps > Mbox Hub > Uninstall. The Mbox keeps its firmware and works without the hub.
+int Uninstall() {
+  if (!SamePath(HubFolder(), HubInstallFolder())) return 1;
+  const bool driver = FindAsioDriver().state != AsioDriver::State::NotInstalled;
+  if (MessageBoxW(nullptr,
+                  driver ? L"Remove Mbox Hub and its ASIO driver?\n\nThe Mbox keeps the open firmware and still works as a "
+                           L"sound device. Windows asks for permission to remove the driver."
+                         : L"Remove Mbox Hub?\n\nThe Mbox keeps the open firmware and still works as a sound device.",
+                  kTitle, MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) {
+    return 1;
+  }
+  if (!QuitRunningHub(10000)) {
+    MessageBoxW(nullptr, L"Mbox Hub is still running. Quit it from its tray icon first.", kTitle, MB_OK | MB_ICONERROR);
+    return 1;
+  }
+  if (driver) {
+    const std::wstring exe = ExePath();
+    SHELLEXECUTEINFOW info{sizeof info};
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = L"runas";
+    info.lpFile = exe.c_str();
+    info.lpParameters = L"--uninstall-asio";
+    info.nShow = SW_HIDE;
+    if (ShellExecuteExW(&info) && info.hProcess) {
+      WaitForSingleObject(info.hProcess, 60000);
+      CloseHandle(info.hProcess);
+    }
+    if (FindAsioDriver().state != AsioDriver::State::NotInstalled &&
+        MessageBoxW(nullptr, L"The ASIO driver is still there. Remove Mbox Hub anyway?", kTitle,
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+      return 1;
+    }
+  }
+  UnregisterHub();
+  DeleteHubFilesAfterExit();
+  MessageBoxW(nullptr, L"Mbox Hub was removed.", kTitle, MB_OK | MB_ICONINFORMATION);
+  return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -1858,7 +1899,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   UINT snapshot_delay_ms = kSnapshotDelayMs;
   int view = -1, panel = -1;
   DWORD after_update = 0;  // the old hub's process ID
-  bool install_asio = false, uninstall_asio = false;
+  bool install_asio = false, uninstall_asio = false, uninstall = false;
   std::wstring asio_dll, result_path;
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -1872,6 +1913,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       asio_dll = argv[++i];
     }
     if (wcscmp(argv[i], L"--uninstall-asio") == 0) uninstall_asio = true;
+    if (wcscmp(argv[i], L"--uninstall") == 0) uninstall = true;
     if (wcscmp(argv[i], L"--result") == 0 && i + 1 < argc) result_path = argv[++i];
     if (wcscmp(argv[i], L"--view") == 0 && i + 1 < argc) {
       static const wchar_t* const kViews[] = {L"levels", L"loudness", L"spectrum", L"phase"};
@@ -1903,6 +1945,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     return error.empty() ? 0 : 1;
   }
 
+  if (uninstall) return Uninstall();
+
   // Started by the hub this one replaces: let it quit first, then delete the files it set aside.
   if (after_update) {
     if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, after_update)) {
@@ -1924,6 +1968,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       return 0;
     }
   }
+
+  if (SamePath(HubFolder(), HubInstallFolder())) UpdateHubVersion(kHubVersion);
 
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   int result;
