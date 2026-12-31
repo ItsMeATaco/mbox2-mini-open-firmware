@@ -119,6 +119,11 @@ Solder to the right end only, since the other end of each resistor is 3.3 V:
 - **SDA:** R126, below U24, at the end closest to the "6" of its label.
 - **SCL:** R127, above U24, at the end closest to U24.
 
+**Without soldering:** it can be done by [holding two jumper wires in place](https://github.com/ItsMeATaco/mbox2-mini-open-firmware/issues/5),
+as evildmp did. The resistor ends above are the easier targets. Run the installer with `--scan` first (step 5),
+and hold still until it says it has verified the chip. If a wire slips, the installer reports an error: hold the
+wires again and rerun it. Keep the backup from the **first** run, because a later one may hold a half-written chip.
+
 ### 4. Connect the Pi
 
 With the Pi still off:
