@@ -42,6 +42,7 @@
 #include "hub/eeprom.h"
 #include "hub/meters.h"
 #include "hub/ui.h"
+#include "ui/canvas_d2d.h"
 #include "hub/update.h"
 
 namespace {
@@ -428,6 +429,7 @@ class App {
   HWND hwnd_ = nullptr;
   Logger log_;
   Logger dropout_log_;
+  D2dCanvas canvas_;
   Ui ui_;
   UiModel model_;
   DeviceLink link_;
@@ -536,7 +538,7 @@ int App::Run(HINSTANCE instance, bool start_in_tray, std::wstring snapshot_path,
   COLORREF caption = RGB(0x0E, 0x0F, 0x11);
   DwmSetWindowAttribute(hwnd_, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
 
-  if (FAILED(ui_.Init(hwnd_))) {
+  if (FAILED(canvas_.Init(hwnd_))) {
     log_.Write("Direct2D initialization failed");
     return 1;
   }
@@ -607,7 +609,7 @@ LRESULT App::Handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_PAINT: {
       PAINTSTRUCT ps;
       BeginPaint(hwnd_, &ps);
-      HRESULT hr = ui_.Paint(model_, hover_);
+      HRESULT hr = canvas_.Paint([&](Canvas& c) { ui_.Draw(c, model_, hover_); });
       EndPaint(hwnd_, &ps);
       if (FAILED(hr) && !logged_paint_error_) {
         logged_paint_error_ = true;
@@ -620,7 +622,7 @@ LRESULT App::Handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_ERASEBKGND:
       return 1;
     case WM_SIZE:
-      ui_.Resize();
+      canvas_.Resize();
       if (wparam == SIZE_MINIMIZED) {
         KillTimer(hwnd_, kTimerFrame);
       } else {
@@ -639,7 +641,7 @@ LRESULT App::Handle(UINT message, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_DPICHANGED: {
-      ui_.SetDpi(HIWORD(wparam));
+      canvas_.SetDpi(HIWORD(wparam));
       const RECT* suggested = reinterpret_cast<RECT*>(lparam);
       SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
                    suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -659,7 +661,7 @@ LRESULT App::Handle(UINT message, WPARAM wparam, LPARAM lparam) {
         UpdateModel();
         RECT client;
         GetClientRect(hwnd_, &client);
-        HRESULT hr = ui_.RenderToPng(model_, client.right - client.left, client.bottom - client.top,
+        HRESULT hr = canvas_.RenderToPng([&](Canvas& c) { ui_.Draw(c, model_, Hit::None); }, client.right - client.left, client.bottom - client.top,
                                      snapshot_path_.c_str());
         char text[64];
         snprintf(text, sizeof text, "snapshot: 0x%08lx", static_cast<unsigned long>(hr));
@@ -685,7 +687,7 @@ LRESULT App::Handle(UINT message, WPARAM wparam, LPARAM lparam) {
         TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, hwnd_, 0};
         tracking_mouse_ = TrackMouseEvent(&track);
       }
-      Hit hit = ui_.HitTest(p);
+      Hit hit = ui_.HitTest(canvas_.ToDips(p));
       if (hit != hover_) {
         hover_ = hit;
         Repaint();
@@ -701,7 +703,7 @@ LRESULT App::Handle(UINT message, WPARAM wparam, LPARAM lparam) {
       return 0;
     case WM_LBUTTONUP: {
       POINT p = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      Click(ui_.HitTest(p));
+      Click(ui_.HitTest(canvas_.ToDips(p)));
       return 0;
     }
     case WM_SETCURSOR:
@@ -901,7 +903,7 @@ void App::UpdateModel() {
     case Presence::AvidFirmware:
       model_.status = L"Avid firmware";
       model_.status_kind = 2;
-      model_.subtitle = L"The Mbox runs Avid's firmware. Put the open firmware on with a Raspberry Pi (see the README).";
+      model_.subtitle = L"The Mbox runs Avid's firmware. Run the installer again to put the open firmware on.";
       break;
     case Presence::BootRom:
       model_.status = L"No firmware";

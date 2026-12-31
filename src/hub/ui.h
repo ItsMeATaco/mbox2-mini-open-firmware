@@ -1,13 +1,15 @@
-// Direct2D rendering of the hub window. Everything is drawn in DIPs.
+// The layout of the hub's window, on any Canvas (ui/canvas.h). Everything is in device-independent pixels.
 #pragma once
 
-#include <windows.h>
-#include <d2d1.h>
-#include <dwrite.h>
-#include <wrl/client.h>
-
+#include <cstdint>
 #include <string>
 #include <vector>
+
+#include "ui/canvas.h"
+
+// The ASIO driver's buffer sizes that the hub offers: whole milliseconds at 48 kHz, as the driver needs (multiples
+// of 48 from 144 to 1920, src/asio/engine.h).
+inline constexpr int kDriverBufferChoices[5] = {144, 192, 240, 288, 480};
 
 struct MeterView {
   float level_db = -120.0f;  // falls back at a fixed rate after peaks
@@ -83,6 +85,7 @@ struct UiModel {
   PhaseView phase;
 
   // DAW (ASIO) card
+  bool show_daw = true;              // Windows only
   std::wstring daw_badge;            // "Installed", "Not installed", ...
   std::wstring daw_action;           // a button in the badge's place: "Install", "Update", "Repair"
   bool daw_action_enabled = true;    // false while an install runs
@@ -97,6 +100,7 @@ struct UiModel {
   std::wstring daw_reminder;         // that the input meters block the driver
   bool daw_reminder_attention = false;
 
+  std::wstring startup_label = L"Start with Windows";
   bool startup = false;
   std::wstring startup_note;
 };
@@ -132,13 +136,8 @@ enum class Hit {
 
 class Ui {
  public:
-  HRESULT Init(HWND hwnd);
-  void Resize();
-  void SetDpi(UINT dpi);
-  HRESULT Paint(const UiModel& model, Hit hover);
-  // Draws the same view into a PNG (for --snapshot; works without a visible desktop).
-  HRESULT RenderToPng(const UiModel& model, UINT width_px, UINT height_px, const wchar_t* path);
-  Hit HitTest(POINT pixel) const;
+  void Draw(Canvas& canvas, const UiModel& model, Hit hover);
+  Hit HitTest(PointF at) const;  // against the last Draw
 
   // Smallest client size (in DIPs) at which the layout fits, with the side column open or closed.
   static constexpr float MinWidth(bool side_open) { return side_open ? 940.0f : 640.0f; }
@@ -147,55 +146,52 @@ class Ui {
   static constexpr float kSideWidth = 356.0f;
 
  private:
-  void Draw(const UiModel& model, Hit hover);
-  void DrawMain(const UiModel& m, Hit hover, D2D1_RECT_F panel);
-  void DrawMeters(const UiModel& m, D2D1_RECT_F area);
-  void DrawLoudness(const UiModel& m, D2D1_RECT_F area);
-  void DrawSpectrum(const UiModel& m, Hit hover, D2D1_RECT_F area);
-  void DrawPhase(const UiModel& m, D2D1_RECT_F area);
+  void DrawMain(const UiModel& m, Hit hover, RectF panel);
+  void DrawMeters(const UiModel& m, RectF area);
+  void DrawLoudness(const UiModel& m, RectF area);
+  void DrawSpectrum(const UiModel& m, Hit hover, RectF area);
+  void DrawPhase(const UiModel& m, RectF area);
   // A row of options in a track; the selected one filled. Returns the control's width.
   float Segmented(float x, float y, float height, const wchar_t* const* labels, int count, int selected, Hit first,
-                  Hit hover, IDWriteTextFormat* format, bool right_aligned = false);
-  void Polyline(const std::vector<D2D1_POINT_2F>& points, UINT32 color, float width, float opacity = 1.0f,
-                float fill_to = -1.0f);
+                  Hit hover, Font format, bool right_aligned = false);
   float DrawFirmware(const UiModel& m, Hit hover, float top, float cl, float cr);
-  void DrawLog(const UiModel& m, Hit hover, D2D1_RECT_F card);
+  void DrawLog(const UiModel& m, Hit hover, RectF card);
   float DrawDaw(const UiModel& m, Hit hover, float top, float cl, float cr);
-  void DrawStartup(const UiModel& m, Hit hover, D2D1_RECT_F card);
-  HRESULT CreateTarget();
-  HRESULT CreateFormats();
-  Microsoft::WRL::ComPtr<IDWriteTextFormat> MakeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight);
+  void DrawStartup(const UiModel& m, Hit hover, RectF card);
 
-  void Text(const std::wstring& text, IDWriteTextFormat* format, D2D1_RECT_F rect, UINT32 color,
-            DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
-  float TextWidth(const std::wstring& text, IDWriteTextFormat* format);
-  void Fill(D2D1_RECT_F rect, UINT32 color, float radius = 0.0f);
-  void Stroke(D2D1_RECT_F rect, UINT32 color, float radius = 0.0f, float width = 1.0f);
-  void Line(float x0, float y0, float x1, float y1, UINT32 color, float width = 1.0f);
-  void Circle(float cx, float cy, float r, UINT32 color);
+  void Text(const std::wstring& text, Font font, RectF rect, uint32_t color, Align align = Align::Left) {
+    canvas_->Text(text, font, rect, color, align);
+  }
+  float TextWidth(const std::wstring& text, Font font) { return canvas_->TextWidth(text, font); }
+  void Fill(RectF rect, uint32_t color, float radius = 0.0f) { canvas_->Fill(rect, color, radius); }
+  void Stroke(RectF rect, uint32_t color, float radius = 0.0f, float width = 1.0f) {
+    canvas_->Stroke(rect, color, radius, width);
+  }
+  void Line(float x0, float y0, float x1, float y1, uint32_t color, float width = 1.0f) {
+    canvas_->Line({x0, y0}, {x1, y1}, color, width);
+  }
+  void Circle(float cx, float cy, float r, uint32_t color) { canvas_->Circle({cx, cy}, r, color); }
+  void Polyline(const std::vector<PointF>& points, uint32_t color, float width, float opacity = 1.0f,
+                float fill_to = -1.0f) {
+    canvas_->Polyline(points, color, width, opacity, fill_to);
+  }
+  void Button(RectF rect, const std::wstring& text, bool hover, bool enabled = true, bool primary = false) {
+    DrawButton(*canvas_, rect, text, hover, enabled, primary);
+  }
+  void Card(RectF rect) { DrawCard(*canvas_, rect); }
 
-  float Pill(float right, float y, const std::wstring& text, UINT32 dot, bool mono);  // returns its left edge
+  float Pill(float right, float y, const std::wstring& text, uint32_t dot, bool mono);  // returns its left edge
   void Badge(float right, float top, const std::wstring& text, bool attention = false);
-  void Toggle(D2D1_RECT_F rect, bool on, bool hover);
-  void Gear(float cx, float cy, UINT32 color, UINT32 hole);
-  void Button(D2D1_RECT_F rect, const std::wstring& text, bool hover, bool enabled = true, bool primary = false);
+  void Toggle(RectF rect, bool on, bool hover);
+  void Gear(float cx, float cy, uint32_t color, uint32_t hole);
   // A compact button ending at `right` (like "Open log"); returns its rectangle.
-  D2D1_RECT_F SmallButton(float right, float top, const std::wstring& text, bool hover, bool primary = false,
+  RectF SmallButton(float right, float top, const std::wstring& text, bool hover, bool primary = false,
                           bool enabled = true, float height = 28.0f);
   void Meter(float x, float top, float bar_height, const MeterView& meter, const wchar_t* label, bool live);
-  void Card(D2D1_RECT_F rect);
-  void SetHit(Hit hit, D2D1_RECT_F rect) { hit_[static_cast<int>(hit)] = rect; }
+  void SetHit(Hit hit, RectF rect) { hit_[static_cast<int>(hit)] = rect; }
 
-  HWND hwnd_ = nullptr;
-  float dpi_ = 96.0f;
-  Microsoft::WRL::ComPtr<ID2D1Factory> factory_;
-  Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
-  Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> hwnd_target_;
-  Microsoft::WRL::ComPtr<ID2D1RenderTarget> target_;  // what Draw() draws on: the window or a PNG bitmap
-  Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
-  Microsoft::WRL::ComPtr<IDWriteTextFormat> title_, heading_, body_, small_, caps_, mono_, mono_large_, trimmed_,
-      small_trimmed_;
+  Canvas* canvas_ = nullptr;  // during Draw
 
-  // Hit areas from the last paint, in DIPs.
-  D2D1_RECT_F hit_[static_cast<int>(Hit::Count)] = {};
+  // Hit areas from the last paint.
+  RectF hit_[static_cast<int>(Hit::Count)] = {};
 };

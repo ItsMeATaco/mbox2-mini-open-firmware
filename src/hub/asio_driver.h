@@ -7,10 +7,6 @@
 
 #include <string>
 
-// The buffer sizes the hub offers: whole milliseconds at 48 kHz, as the driver needs (multiples of 48 from
-// 144 to 1920, src/asio/engine.h).
-inline constexpr int kDriverBufferChoices[5] = {144, 192, 240, 288, 480};
-
 struct AsioDriver {
   enum class State {
     NotInstalled,  // no HKLM\SOFTWARE\ASIO\Mbox 2 Mini (open firmware)

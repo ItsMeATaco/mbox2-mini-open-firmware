@@ -1,5 +1,7 @@
 #include "hub/asio_driver.h"
 
+#include "hub/ui.h"
+
 #include <knownfolders.h>
 #include <shlobj.h>
 
