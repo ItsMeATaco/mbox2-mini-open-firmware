@@ -103,20 +103,15 @@ void BufferSwitch(long index, ASIOBool) {
     Sleep(static_cast<DWORD>(2 * 1000 * g_frames / g_rate + 1));
   }
 
-  const auto* in0 = static_cast<const int16_t*>(g_in[0][index]);
-  const auto* in1 = static_cast<const int16_t*>(g_in[1][index]);
+  const auto* in0 = static_cast<const int32_t*>(g_in[0][index]);
+  const auto* in1 = static_cast<const int32_t*>(g_in[1][index]);
   for (long f = 0; f < g_frames && g_recording.size() + 2 <= g_record_limit; ++f) {
-    g_recording.push_back(in0[f]);
-    g_recording.push_back(in1[f]);
+    g_recording.push_back(static_cast<int16_t>(in0[f] >> 16));
+    g_recording.push_back(static_cast<int16_t>(in1[f] >> 16));
   }
   for (long f = 0; f < g_frames; ++f) {
-    const int32_t v = static_cast<int32_t>(std::lround(Sample(g_position + f) * 8388607.0));
-    for (int c = 0; c < 2; ++c) {
-      auto* out = static_cast<uint8_t*>(g_out[c][index]) + f * 3;
-      out[0] = static_cast<uint8_t>(v);
-      out[1] = static_cast<uint8_t>(v >> 8);
-      out[2] = static_cast<uint8_t>(v >> 16);
-    }
+    const int32_t v = static_cast<int32_t>(std::llround(Sample(g_position + f) * 2147483647.0));
+    for (int c = 0; c < 2; ++c) static_cast<int32_t*>(g_out[c][index])[f] = v;
   }
   g_position += g_frames;
 }
@@ -237,6 +232,10 @@ int Info() {
     info.isInput = c < inputs;
     g_driver->getChannelInfo(&info);
     printf("  %-10s type %ld, group %ld\n", info.name, info.type, info.channelGroup);
+    if (info.type != ASIOSTInt32LSB) {  // this program's format, and some hosts want one type for all channels
+      fprintf(stderr, "not ASIOSTInt32LSB (%d)\n", static_cast<int>(ASIOSTInt32LSB));
+      return 1;
+    }
   }
   printf("buffer sizes: min %ld, max %ld, preferred %ld, granularity %ld\n", min_size, max_size, preferred, granularity);
   printf("latencies (estimate, preferred size): in %ld, out %ld\n", in_lat, out_lat);

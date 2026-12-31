@@ -16,7 +16,7 @@ inline constexpr wchar_t kRegistryName[] = L"Mbox 2 Mini (open firmware)";
 inline constexpr char kDriverName[] = "Mbox 2 Mini";
 inline constexpr long kDriverVersion = 1;
 
-// Both endpoints carry this in their names ("Speakers (Mbox 2 Mini)", "Microphone (Mbox 2 Mini)").
+// Both endpoints carry this in their names ("Speakers (Mbox 2 Mini)", "Line (Mbox 2 Mini)").
 inline constexpr wchar_t kDeviceName[] = L"Mbox 2 Mini";
 
 // Per-user settings and the log folder (%LOCALAPPDATA%\Mbox2Asio\driver.log).

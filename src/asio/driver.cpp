@@ -10,6 +10,7 @@
 
 #include "asio/log.h"
 #include "asio/names.h"
+#include "asio/samples.h"
 
 namespace mbox2::asio {
 namespace {
@@ -233,7 +234,7 @@ ASIOError Driver::getChannelInfo(ASIOChannelInfo* info) {
   const bool input = info->isInput != ASIOFalse;
   info->isActive = (input ? inputs_ : outputs_)[info->channel][0] ? ASIOTrue : ASIOFalse;
   info->channelGroup = 0;
-  info->type = input ? ASIOSTInt16LSB : ASIOSTInt24LSB;
+  info->type = ASIOSTInt32LSB;  // the same for all: samples.h
   snprintf(info->name, sizeof info->name, "%s %ld", input ? "Input" : "Output", info->channel + 1);
   return ASE_OK;
 }
@@ -257,14 +258,10 @@ ASIOError Driver::createBuffers(ASIOBufferInfo* infos, long count, long frames, 
     if (infos[i].channelNum < 0 || infos[i].channelNum >= kChannels) return ASE_InvalidMode;
   }
 
-  size_t bytes = 0;
-  for (long i = 0; i < count; ++i) {
-    bytes += 2 * static_cast<size_t>(frames) * (infos[i].isInput ? kInputSampleBytes : kOutputSampleBytes);
-  }
-  memory_.assign(bytes, 0);
+  const size_t half = static_cast<size_t>(frames) * kHostSampleBytes;
+  memory_.assign(2 * half * static_cast<size_t>(count), 0);
   uint8_t* next = memory_.data();
   for (long i = 0; i < count; ++i) {
-    const size_t half = static_cast<size_t>(frames) * (infos[i].isInput ? kInputSampleBytes : kOutputSampleBytes);
     void* (&slot)[2] = (infos[i].isInput ? inputs_ : outputs_)[infos[i].channelNum];
     for (int h = 0; h < 2; ++h) {
       slot[h] = next;
@@ -345,9 +342,9 @@ bool Driver::HostSupports(long selector) const {
 void Driver::Process(const int16_t* input, uint8_t* output, int frames, int64_t position, int64_t time_ns) {
   const int half = half_;
   for (int c = 0; c < kChannels; ++c) {
-    auto* in = static_cast<int16_t*>(inputs_[c][half]);
+    auto* in = static_cast<int32_t*>(inputs_[c][half]);
     if (!in) continue;
-    for (int f = 0; f < frames; ++f) in[f] = input[f * kChannels + c];
+    for (int f = 0; f < frames; ++f) in[f] = HostFromInput(input[f * kChannels + c]);
   }
 
   const int64_t system_ns = time_ns + time_offset_ns_;
@@ -367,14 +364,10 @@ void Driver::Process(const int16_t* input, uint8_t* output, int frames, int64_t 
 
   // The host filled this half's output buffers in the callback; it starts playing at the next period.
   for (int c = 0; c < kChannels; ++c) {
-    const auto* out = static_cast<const uint8_t*>(outputs_[c][half]);
+    const auto* out = static_cast<const int32_t*>(outputs_[c][half]);
     uint8_t* dst = output + static_cast<size_t>(c) * kOutputSampleBytes;
     for (int f = 0; f < frames; ++f, dst += kChannels * kOutputSampleBytes) {
-      if (out) {
-        memcpy(dst, out + static_cast<size_t>(f) * kOutputSampleBytes, kOutputSampleBytes);
-      } else {
-        memset(dst, 0, kOutputSampleBytes);
-      }
+      OutputFromHost(out ? out[f] : 0, dst);
     }
   }
   half_ = 1 - half;

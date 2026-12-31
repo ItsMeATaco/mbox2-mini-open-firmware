@@ -1,6 +1,6 @@
 // Duplex audio for the Mbox 2 Mini through WASAPI exclusive mode, the engine behind the ASIO driver.
 //
-// The open firmware's two endpoints, "Speakers (Mbox 2 Mini)" (2 ch, 24-bit in 3 bytes) and "Microphone (Mbox
+// The open firmware's two endpoints, "Speakers (Mbox 2 Mini)" (2 ch, 24-bit in 3 bytes) and "Line (Mbox
 // 2 Mini)" (2 ch, 16-bit), are opened exclusively at one rate (48 or 44.1 kHz) with the same period. Both run off
 // the USB frame clock (adaptive playback, synchronous capture), so they never drift apart: the render
 // stream's event drives the period, and capture packets go through a short FIFO that absorbs the phase

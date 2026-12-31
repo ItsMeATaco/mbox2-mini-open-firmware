@@ -18,3 +18,7 @@ target_include_directories(asiotest PRIVATE ${PROJECT_SOURCE_DIR}/src ${ASIO_SDK
 target_compile_definitions(asiotest PRIVATE UNICODE _UNICODE NOMINMAX _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(asiotest PRIVATE ole32)
 add_dependencies(asiotest mbox2asio)
+
+# Checks the conversion between the DAW's 32-bit samples and the Mbox's.
+add_executable(mbox2asio_samples_test samples_test.cpp)
+target_include_directories(mbox2asio_samples_test PRIVATE ${PROJECT_SOURCE_DIR}/src)

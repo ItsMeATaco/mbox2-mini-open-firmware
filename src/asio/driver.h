@@ -1,4 +1,5 @@
-// The IASIO COM object DAWs load: two inputs (16-bit) and two outputs (24-bit) at 48 or 44.1 kHz, on top of Engine.
+// The IASIO COM object DAWs load: two inputs and two outputs, all 32-bit (samples.h), at 48 or 44.1 kHz, on
+// top of Engine.
 #pragma once
 
 #include <atomic>
