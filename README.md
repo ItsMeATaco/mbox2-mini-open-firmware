@@ -276,6 +276,8 @@ off. The check is one request to GitHub's API for the latest release; the hub se
 
 ## Using it with a DAW
 
+### Windows
+
 In your DAW's audio settings, pick the **ASIO** driver type and **Mbox 2 Mini (open firmware)**. In Ableton
 Live:
 
@@ -289,6 +291,21 @@ While a DAW uses the ASIO driver it has the Mbox to itself, so other programs ca
 Mbox Hub's window to the tray first: its input meters hold the inputs open.
 
 To remove the driver, click **Remove** on Mbox Hub's DAW (ASIO) card.
+
+### Linux
+
+Linux needs no ASIO driver: DAWs such as Reaper, Ardour and Bitwig use the Mbox through the system's own low-latency
+audio.
+
+- **Audio system:** choose JACK or PipeWire if your DAW offers it, so other programs can keep playing. ALSA talks to the
+  Mbox directly, but usually takes it over completely; close Mbox Hub's window first then, because its meters hold the
+  Mbox open.
+- **Device:** Mbox 2 Mini.
+- **Sample rate:** the same for input and output, for example 48000, because the Mbox has one clock for both.
+- **Buffer:** start at 128 or 256 samples, and go lower if it stays free of crackles.
+- Turn software monitoring off and listen through the Mbox's **Mix** knob for zero-latency monitoring.
+
+The latency figures above are for the ASIO driver on Windows; it hasn't been measured on Linux.
 
 ## Going back to Avid's firmware
 
