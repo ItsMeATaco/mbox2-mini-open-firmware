@@ -42,7 +42,10 @@
 #include "hub/device_link.h"
 #include "hub/eeprom.h"
 #include "hub/meters.h"
+#include "hub/analyzer.h"
+#include "hub/model.h"
 #include "hub/setup.h"
+#include "hub/text.h"
 #include "hub/ui.h"
 #include "ui/canvas_d2d.h"
 #include "hub/update.h"
@@ -75,15 +78,7 @@ constexpr ULONGLONG kCheckIntervalMs = 24ull * 3600000;
 // With the side column open; closed, the window is Ui::kSideWidth narrower and needs less height.
 constexpr float kDefaultWidth = 1080.0f, kDefaultHeight = 940.0f;
 constexpr float kCompactHeight = 840.0f;
-constexpr int kSpectrumColumns = 320;  // log-spaced bands from 20 Hz to 20 kHz
 constexpr ULONGLONG kNotifyIntervalMs = 60000;  // at most one dropout notification a minute
-constexpr int kLockedPhase = 100;               // MCLK cycles (8 us) of accumulated lock error
-
-// Meter ballistics.
-constexpr float kReleaseDbPerSecond = 26.0f;
-constexpr float kPeakHoldSeconds = 1.5f;
-constexpr float kPeakFallDbPerSecond = 20.0f;
-constexpr float kClipLevel = 0.9886f;  // -0.1 dBFS
 
 enum MenuId : UINT {
   kMenuOpen = 1,
@@ -160,57 +155,18 @@ void WriteString(const wchar_t* key, const wchar_t* name, const std::wstring& va
                   static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
 }
 
-std::wstring Widen(const std::string& text) {
-  if (text.empty()) return {};
-  int length = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring wide(length, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), wide.data(), length);
-  return wide;
-}
-
-std::string Narrow(const std::wstring& text) {
-  if (text.empty()) return {};
-  int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-  std::string narrow(length, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), narrow.data(), length, nullptr, nullptr);
-  return narrow;
-}
-
-std::wstring Printf(const wchar_t* format, ...) {
-  wchar_t buffer[512];
-  va_list args;
-  va_start(args, format);
-  vswprintf_s(buffer, format, args);
-  va_end(args);
-  return buffer;
-}
-
-std::wstring Clock(const SYSTEMTIME& t) { return Printf(L"%02u:%02u:%02u", t.wHour, t.wMinute, t.wSecond); }
-
 // "03:21" today, "2026-10-16 03:21" before.
 std::wstring When(const SYSTEMTIME& t) {
   SYSTEMTIME now;
   GetLocalTime(&now);
-  if (t.wYear == now.wYear && t.wMonth == now.wMonth && t.wDay == now.wDay) return Clock(t).substr(0, 5);
+  if (t.wYear == now.wYear && t.wMonth == now.wMonth && t.wDay == now.wDay) return Printf(L"%02u:%02u", t.wHour, t.wMinute);
   return Printf(L"%04u-%02u-%02u %02u:%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
 }
-
-std::wstring Grouped(unsigned value) {
-  return value >= 1000 ? Printf(L"%u,%03u", value / 1000, value % 1000) : std::to_wstring(value);
-}
-
-std::wstring Version(unsigned version) { return Printf(L"v%u.%02u", version / 100, version % 100); }
-std::wstring Bcd(unsigned bcd) { return Printf(L"v%x.%02x", bcd >> 8, bcd & 0xFF); }
 
 std::wstring ExePath() {
   wchar_t path[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, path, MAX_PATH);
   return path;
-}
-
-std::wstring FileName(const std::wstring& path) {
-  size_t slash = path.find_last_of(L"\\/");
-  return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
 bool SamePath(const std::wstring& a, const std::wstring& b) {
@@ -292,7 +248,6 @@ bool FolderWritable(const std::wstring& folder) {
 }
 
 // bcdDevice 0x0025 -> 25, the image header's version byte for the same firmware.
-int FirmwareNumber(unsigned bcd) { return (bcd >> 8) * 100 + (bcd >> 4 & 15) * 10 + (bcd & 15); }
 
 // The start of a release's notes as plain text, cut at a line end, for a message box.
 std::wstring Excerpt(const std::wstring& notes, size_t limit) {
@@ -418,7 +373,6 @@ class App {
   void ShowMainWindow();
   void HideToTray();
   void MetersVisible();
-  void Analyze(float peaks[4], float dt);
   void SetView(View view, int source);
   void AddTrayIcon();
   void UpdateTray();
@@ -445,7 +399,7 @@ class App {
   bool told_about_tray_ = false;
   ULONGLONG last_notify_ = 0;
   int unnotified_dropouts_ = 0;
-  SYSTEMTIME started_{};
+  std::time_t started_ = std::time(nullptr);
 
   bool side_open_ = false;
   int grown_height_ = 0;  // pixels opening the side column added to the height, given back when it closes
@@ -483,14 +437,7 @@ class App {
   DeviceLink::Install::State install_state_ = DeviceLink::Install::State::Idle;
   uint32_t reset_count_ = 0;  // converter resets already reported
 
-  // Analysis views
-  View view_ = View::Levels;
-  int source_ = 0;     // spectrum and phase: 0 output, 1 inputs
-  int smoothing_ = 0;  // 0 1/6 octave, 1 1/3 octave
-  LoudnessMeter loudness_;
-  SpectrumAnalyzer spectrum_;
-  PhaseMeter phase_;
-  uint32_t phase_rate_ = 0;  // the rate phase_ was reset for; 0 before its first audio
+  Analyzer analyzer_;
 };
 
 int App::Run(HINSTANCE instance, bool start_in_tray, std::wstring snapshot_path, UINT snapshot_delay_ms, int view,
@@ -500,13 +447,14 @@ int App::Run(HINSTANCE instance, bool start_in_tray, std::wstring snapshot_path,
   snapshot_delay_ms_ = snapshot_delay_ms;
   QueryPerformanceFrequency(&frequency_);
   QueryPerformanceCounter(&last_frame_);
-  GetLocalTime(&started_);
   log_.Write("---- Mbox Hub " + Narrow(kHubVersion) + " started" + (after_update ? " (just updated)" : ""));
   RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"BufferIndex");  // the placeholder's, before the driver
   RefreshDriver();
-  view_ = static_cast<View>(view >= 0 ? std::min(view, 3) : std::min<DWORD>(ReadSetting(L"View", 0), 3));
-  source_ = ReadSetting(L"AnalysisSource", 0) ? 1 : 0;
-  smoothing_ = ReadSetting(L"Smoothing", 0) ? 1 : 0;
+  model_.view = static_cast<View>(view >= 0 ? std::min(view, 3) : std::min<DWORD>(ReadSetting(L"View", 0), 3));
+  model_.source = ReadSetting(L"AnalysisSource", 0) ? 1 : 0;
+  model_.smoothing = ReadSetting(L"Smoothing", 0) ? 1 : 0;
+  analyzer_.Select(model_.view, model_.source);
+  analyzer_.SetSmoothing(model_.smoothing);
   side_open_ = panel >= 0 ? panel == 1 : ReadSetting(L"SidePanel", 0) != 0;
   startup_ = ReadStartup();
   std::wstring saved = ReadString(kSettingsKey, L"FirmwareImage");
@@ -846,78 +794,26 @@ void App::OnFrame() {
   last_frame_ = now;
 
   float peaks[4];
-  Analyze(peaks, dt);
-  for (int i = 0; i < 4; ++i) {
-    MeterView& meter = model_.meters[i];
-    float db = peaks[i] > 0.0f ? 20.0f * std::log10(peaks[i]) : -120.0f;
-    meter.level_db = std::max(db, meter.level_db - kReleaseDbPerSecond * dt);
-    if (db >= meter.peak_db) {
-      meter.peak_db = db;
-      meter.hold_seconds = kPeakHoldSeconds;
-    } else if (meter.hold_seconds > 0.0f) {
-      meter.hold_seconds -= dt;
-    } else {
-      meter.peak_db = std::max(meter.level_db, meter.peak_db - kPeakFallDbPerSecond * dt);
-    }
-    if (peaks[i] >= kClipLevel) meter.clip = true;
-  }
+  meters_.Read(peaks, [&](const float* stereo, size_t frames, uint32_t rate) { analyzer_.Output(stereo, frames, rate); },
+               [&](const float* stereo, size_t frames, uint32_t rate) { analyzer_.Inputs(stereo, frames, rate); });
+  if (Visible() || !snapshot_path_.empty()) analyzer_.Fill(dt, &model_);
+  UpdateMeters(peaks, dt, &model_);
   if (Visible()) Repaint();
 }
 
 void App::UpdateModel() {
   using Presence = DeviceLink::Presence;
-  using Maintenance = DeviceLink::Maintenance;
   using State = DeviceLink::Install::State;
   const DeviceLink::Status& s = status_;
   const bool open = s.presence == Presence::OpenFirmware;
-  const bool ready = open && s.maintenance == Maintenance::Ready;
+  const int installed = open ? FirmwareNumber(s.firmware) : -1;
 
-  // ---- Header
-  model_.rate.clear();
-  model_.rate_kind = 0;
-  switch (s.presence) {
-    case Presence::OpenFirmware:
-      model_.status = s.audio_ok ? L"Connected" : L"Needs attention";
-      model_.status_kind = s.audio_ok ? 1 : 2;
-      model_.subtitle = L"Open firmware " + Bcd(s.firmware) + L" \x00B7 USB Audio Class on Windows' own driver";
-      if (!s.audio_ok) {
-        model_.subtitle = Printf(L"Firmware %s, but Windows' audio driver isn't running on it (code %lu): replug "
-                                 L"the Mbox.",
-                                 Bcd(s.firmware).c_str(), s.audio_problem);
-      } else if (s.maintenance == Maintenance::NotLoaded) {
-        model_.subtitle += L" \x00B7 replug to load the maintenance link";
-      }
-      if (s.audio_ok) {
-        // The clock's rate (both directions); without the maintenance link, firmware before v0.24 or before the
-        // first read, the rate Windows plays at.
-        const int rate = s.rate_reported ? s.rate : s.windows_play_rate ? s.windows_play_rate : s.rate;
-        model_.rate = rate == 44100 ? L"44.1 kHz" : rate ? Printf(L"%d kHz", rate / 1000) : L"";
-        model_.rate_kind = 0;
-        if (s.windows_play_rate && s.windows_rec_rate && s.windows_play_rate != s.windows_rec_rate) {
-          // One clock serves both directions: whichever starts second fails while the other runs.
-          model_.rate_kind = 2;
-          model_.subtitle = Printf(L"Windows plays at %.1f kHz but records at %.1f kHz: set both the same (Sound "
-                                   L"settings \x203A Mbox \x203A Advanced)",
-                                   s.windows_play_rate / 1000.0, s.windows_rec_rate / 1000.0);
-        }
-      }
-      break;
-    case Presence::AvidFirmware:
-      model_.status = L"Avid firmware";
-      model_.status_kind = 2;
-      model_.subtitle = L"The Mbox runs Avid's firmware. Run the installer again to put the open firmware on.";
-      break;
-    case Presence::BootRom:
-      model_.status = L"No firmware";
-      model_.status_kind = 2;
-      model_.subtitle = L"The Mbox started in TI's boot mode: its EEPROM has no valid image. Write one with the Pi.";
-      break;
-    default:
-      model_.status = L"Not connected";
-      model_.status_kind = 0;
-      model_.subtitle = L"Plug in the Mbox to start.";
-      break;
-  }
+  ModelInput input{s, started_, image_, image_path_, image_problem_, FileName(dropout_log_.Path())};
+  input.inputs_live = meters_.InputsLive();
+  input.outputs_found = meters_.OutputsFound();
+  input.inputs_note = meters_.InputsNote();
+  input.output_note = meters_.OutputNote();
+  FillModel(input, &model_);
 
   // A newer release on GitHub: of the hub (with its driver and firmware), or just firmware newer than the Mbox's.
   model_.update.clear();
@@ -928,165 +824,6 @@ void App::UpdateModel() {
   } else if (FirmwareUpdateAvailable()) {
     model_.update = L"Firmware " + Version(release_firmware_);
   }
-
-  // ---- Meters
-  model_.inputs_live = meters_.InputsLive();
-  model_.outputs_live = meters_.OutputsFound();
-  model_.meters_note.clear();
-  if (open && s.audio_ok) {
-    if (!meters_.InputsNote().empty()) {
-      model_.meters_note = L"Inputs: " + meters_.InputsNote();
-    } else if (!model_.outputs_live) {
-      model_.meters_note = L"The Mbox's speakers endpoint isn't active.";
-    }
-  }
-
-  // ---- Tiles
-  for (auto& attention : model_.tile_attention) attention = false;
-  const wchar_t* no_link = L"";
-  switch (s.maintenance) {
-    case Maintenance::NotLoaded: no_link = L"replug to read it"; break;
-    case Maintenance::InUse: no_link = L"maintenance link in use"; break;
-    case Maintenance::Missing: no_link = L"needs firmware v0.19+"; break;
-    default: no_link = L"maintenance link failed"; break;
-  }
-  if (!open) {
-    model_.tile_value[0] = L"\x2014";
-    model_.tile_sub[0] = L"not plugged in";
-  } else if (s.clock_valid) {
-    bool locked = std::abs(s.phase) <= kLockedPhase;
-    model_.tile_value[0] = locked ? L"Locked" : L"Settling";
-    model_.tile_attention[0] = !locked;
-    model_.tile_sub[0] = Printf(L"%+.1f ppm \x00B7 phase %+d", s.clock_ppm, s.phase);
-  } else {
-    model_.tile_value[0] = L"\x2014";
-    model_.tile_sub[0] = ready ? L"reading\x2026" : no_link;
-  }
-
-  model_.tile_value[1] = std::to_wstring(s.dropouts);
-  if (!s.recent.empty()) {
-    model_.tile_sub[1] = L"last at " + Clock(s.recent.back().time);
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    FILETIME a, b;
-    SystemTimeToFileTime(&s.recent.back().time, &a);
-    SystemTimeToFileTime(&now, &b);
-    ULONGLONG age = (reinterpret_cast<ULARGE_INTEGER&>(b).QuadPart - reinterpret_cast<ULARGE_INTEGER&>(a).QuadPart) / 10000000;
-    model_.tile_attention[1] = age < 60;
-  } else {
-    model_.tile_sub[1] = L"none since " + Clock(started_).substr(0, 5);
-  }
-
-  if (!open || !s.counters_valid) {
-    model_.tile_value[2] = L"\x2014";
-    model_.tile_sub[2] = !open ? L"" : s.counters_old ? L"needs firmware v0.23+" : L"counters unavailable";
-  } else if (!s.streaming || s.paused) {
-    model_.tile_value[2] = L"\x2014";
-    model_.tile_sub[2] = s.overflows ? Printf(L"no playback \x00B7 %u ovf.", s.overflows) : L"no playback";
-  } else {
-    model_.tile_value[2] = Printf(L"%.0f/s", s.missed_rate);
-    model_.tile_sub[2] = Printf(L"usually %.0f/s \x00B7 %u overflow%s", s.missed_usual, s.overflows,
-                                s.overflows == 1 ? L"" : L"s");
-  }
-
-  if (!open || !s.counters_valid) {
-    model_.tile_value[3] = L"\x2014";
-    model_.tile_sub[3] = open ? L"" : L"not plugged in";
-  } else if (s.paused) {
-    model_.tile_value[3] = L"Paused";
-    model_.tile_sub[3] = s.playing ? L"open, but no packets" : L"Windows paused it";
-    model_.tile_attention[3] = s.playing;
-  } else if (s.streaming) {
-    model_.tile_value[3] = L"Running";
-    if (s.stream_seconds < 0) {
-      model_.tile_sub[3] = L"since before the hub looked";
-    } else if (s.stream_seconds < 60) {
-      model_.tile_sub[3] = Printf(L"for %.0f s", s.stream_seconds);
-    } else {
-      model_.tile_sub[3] = Printf(L"for %d min", static_cast<int>(s.stream_seconds / 60));
-    }
-  } else {
-    model_.tile_value[3] = L"Idle";
-    model_.tile_sub[3] = L"nothing playing to it";
-  }
-
-  // ---- Converter reset (firmware v0.27+): the DAC alone until the Mbox has been connected for 15 s
-  model_.reset_label.clear();
-  if (open && s.firmware >= MaintenanceLink::kConvResetFirmware) {
-    model_.reset_label = s.reset_adc ? L"Reset converters" : L"Reset DAC";
-  }
-  model_.reset_enabled = s.can_reset;
-
-  // ---- Firmware
-  model_.fw_installed = open ? Bcd(s.firmware) + L" installed" : L"";
-  model_.fw_image = FileName(image_path_);
-  model_.fw_image_ok = image_problem_.empty() && !image_path_.empty();
-  if (image_path_.empty()) {
-    model_.fw_image_info = L"Choose a firmware image (.bin)";
-  } else if (!image_problem_.empty()) {
-    model_.fw_image_info = L"Not usable: " + Widen(image_problem_);
-  } else {
-    model_.fw_image_info = (image_.avid ? L"Avid's firmware " : L"") + Version(image_.version) + L" \x00B7 " +
-                           Grouped(image_.size) + L" bytes of code \x00B7 sum " + Printf(L"%04X OK", image_.checksum);
-  }
-  const int installed = open ? FirmwareNumber(s.firmware) : -1;
-  model_.fw_busy = s.install.state == State::Running;
-  model_.fw_can_install = ready && model_.fw_image_ok && !model_.fw_busy;
-  model_.fw_progress = s.install.total ? static_cast<float>(s.install.done) / s.install.total : 0.0f;
-  model_.fw_note_kind = 0;
-  if (model_.fw_busy) {
-    model_.fw_note = Widen(s.install.stage) + Printf(L" \x00B7 %d%%", s.install.total ? s.install.done * 100 / s.install.total : 0);
-  } else if (s.install.state == State::Done && s.install.replug) {
-    model_.fw_note = L"Installed " + Version(s.install.version) + L". Unplug the Mbox and plug it back in before "
-                     L"listening: a reboot can leave the DAC stuck.";
-    model_.fw_note_kind = 2;
-  } else if (s.install.state == State::Done) {
-    model_.fw_note = L"Installed " + Version(s.install.version) + L". The Mbox restarts into it; no replug needed.";
-  } else if (s.install.state == State::Failed) {
-    model_.fw_note = L"Failed: " + Widen(s.install.error) + L" Keep the Mbox plugged in and try again.";
-    model_.fw_note_kind = 3;
-  } else if (!open) {
-    model_.fw_note = L"Plug in the Mbox with the open firmware to update it over USB.";
-  } else if (s.maintenance == Maintenance::NotLoaded) {
-    model_.fw_note = Printf(L"Needs the maintenance interface, which Windows didn't load (code %lu): unplug and "
-                            L"replug the Mbox.",
-                            s.maintenance_problem);
-    model_.fw_note_kind = 2;
-  } else if (s.maintenance == Maintenance::InUse) {
-    model_.fw_note = L"Another program has the maintenance interface open.";
-    model_.fw_note_kind = 2;
-  } else if (s.maintenance == Maintenance::Missing) {
-    model_.fw_note = L"This firmware has no maintenance interface (v0.19+): use the Raspberry Pi.";
-    model_.fw_note_kind = 2;
-  } else if (model_.fw_image_ok && image_.avid) {
-    model_.fw_note = L"Avid's original firmware: afterwards the Mbox needs Avid's driver again, and this hub can't "
-                     L"reach it.";
-    model_.fw_note_kind = 2;
-  } else if (model_.fw_image_ok && image_.version == installed) {
-    model_.fw_note = image_.NeedsReplug() ? L"Same version as installed. Takes about 30 s; replug the Mbox afterwards."
-                                          : L"Same version as installed. Takes about 30 s.";
-  } else if (model_.fw_image_ok && image_.version > installed) {
-    model_.fw_note = L"Newer than the Mbox's " + Bcd(s.firmware) + L". Takes about 30 s" +
-                     (image_.NeedsReplug() ? L"; replug the Mbox afterwards." : L".");
-    model_.fw_note_kind = 2;
-  } else if (model_.fw_image_ok && !image_.NeedsReplug()) {
-    model_.fw_note = L"Takes about 30 s; sound stops for a few seconds while the Mbox reboots.";
-  } else {
-    model_.fw_note = L"Takes about 30 s; sound stops when the Mbox reboots. Replug it afterwards.";
-  }
-
-  // ---- Dropout log
-  model_.log_times.clear();
-  model_.log_texts.clear();
-  for (auto it = s.recent.rbegin(); it != s.recent.rend(); ++it) {
-    model_.log_times.push_back(Clock(it->time));
-    model_.log_texts.push_back(Widen(it->text));
-  }
-  model_.log_empty = L"No dropouts since the hub started at " + Clock(started_).substr(0, 5) + L".";
-  if (open && s.counters_old) {
-    model_.log_empty += L" Watching for them needs firmware v0.23 or later.";
-  }
-  model_.log_footer = L"Counters checked every second \x00B7 full log in " + FileName(dropout_log_.Path());
 
   // ---- DAW (ASIO)
   using Driver = AsioDriver::State;
@@ -1152,7 +889,7 @@ void App::UpdateModel() {
   const DriverFailure& failure = driver_log_.Failure();
   std::wstring opened;
   if (session.found) {
-    opened = Printf(L"%d samples (%.0f ms) at %s", session.frames, session.frames * 1000.0 / session.rate,
+    opened = Printf(L"%d samples (%.0f ms) at %ls", session.frames, session.frames * 1000.0 / session.rate,
                     session.rate == 44100 ? L"44.1 kHz" : Printf(L"%d kHz", session.rate / 1000).c_str());
     if (session.input_latency >= 0 && session.output_latency >= 0) {
       opened += Printf(L" \x00B7 latency in %d, out %d", session.input_latency, session.output_latency);
@@ -1174,7 +911,7 @@ void App::UpdateModel() {
     } else if (session.underruns <= 0 && session.late <= 0 && session.capture_gaps <= 0) {
       counts = L"no late periods or input underruns";
     } else {
-      counts = Printf(L"%lld late period%s, %lld input underrun%s", std::max(0LL, session.late),
+      counts = Printf(L"%lld late period%ls, %lld input underrun%ls", std::max(0LL, session.late),
                       session.late == 1 ? L"" : L"s", std::max(0LL, session.underruns),
                       session.underruns == 1 ? L"" : L"s");
       if (session.capture_gaps > 0) counts += Printf(L", %lld capture gaps", session.capture_gaps);
@@ -1215,19 +952,6 @@ void App::UpdateModel() {
                           (driver_.state == Driver::Installed && !driver_current_ && can_install) ||
                           (model_.fw_image_ok && !image_.avid && installed >= 0 && image_.version > installed);
 
-  model_.view = view_;
-  model_.source = source_;
-  model_.smoothing = smoothing_;
-  if (view_ != View::Loudness && source_ == 1) {
-    model_.analysis_note = !meters_.InputsNote().empty()
-                               ? L"Inputs: " + meters_.InputsNote()
-                               : L"Inputs 1 and 2 as Windows records them from \"Line (Mbox 2 Mini)\".";
-  } else {
-    model_.analysis_note = !meters_.OutputNote().empty()
-                               ? L"Output: " + meters_.OutputNote()
-                               : L"Output: what Windows plays to the Mbox, by loopback. A DAW using exclusive mode or "
-                                 L"ASIO doesn't show here.";
-  }
 }
 
 void App::Click(Hit hit) {
@@ -1278,20 +1002,21 @@ void App::Click(Hit hit) {
     case Hit::ViewLoudness:
     case Hit::ViewSpectrum:
     case Hit::ViewPhase:
-      SetView(static_cast<View>(static_cast<int>(hit) - static_cast<int>(Hit::ViewLevels)), source_);
+      SetView(static_cast<View>(static_cast<int>(hit) - static_cast<int>(Hit::ViewLevels)), model_.source);
       break;
     case Hit::SourceOutput:
     case Hit::SourceInputs:
-      SetView(view_, hit == Hit::SourceInputs ? 1 : 0);
+      SetView(model_.view, hit == Hit::SourceInputs ? 1 : 0);
       break;
     case Hit::ResetLoudness:
-      loudness_.ResetMeasurement();
+      analyzer_.ResetLoudness();
       log_.Write("Loudness measurement reset");
       break;
     case Hit::Smoothing6:
     case Hit::Smoothing3:
-      smoothing_ = hit == Hit::Smoothing3 ? 1 : 0;
-      WriteSetting(L"Smoothing", smoothing_);
+      model_.smoothing = hit == Hit::Smoothing3 ? 1 : 0;
+      analyzer_.SetSmoothing(model_.smoothing);
+      WriteSetting(L"Smoothing", model_.smoothing);
       break;
     default:
       return;
@@ -1587,13 +1312,13 @@ void App::ApplyHubUpdate(const std::wstring& folder) {
     if (!Exists(source)) continue;
     if (Exists(target)) {
       if (!MoveFileExW(target.c_str(), (target + L".old").c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        failure = Printf(L"setting %s aside failed (error %lu)", FileName(target).c_str(), GetLastError());
+        failure = Printf(L"setting %ls aside failed (error %lu)", FileName(target).c_str(), GetLastError());
         break;
       }
       set_aside.push_back(target);
     }
     if (!CopyFileW(source.c_str(), target.c_str(), FALSE)) {
-      failure = Printf(L"copying %s failed (error %lu)", name, GetLastError());
+      failure = Printf(L"copying %ls failed (error %lu)", name, GetLastError());
       break;
     }
   }
@@ -1691,75 +1416,21 @@ void App::MetersVisible() {
   if (!snapshot_path_.empty()) return;
   const bool visible = Visible();
   const bool inputs_shown =
-      view_ == View::Levels || ((view_ == View::Spectrum || view_ == View::Phase) && source_ == 1);
+      model_.view == View::Levels || ((model_.view == View::Spectrum || model_.view == View::Phase) && model_.source == 1);
   meters_.SetInputsWanted(visible && inputs_shown);
   meters_.SetOutputWanted(visible);
 }
 
-// Drains the streams (peaks for the level meters) and feeds the analysis: loudness from the output whenever the
-// window is open, the spectrum and phase meter only on their own tabs.
-void App::Analyze(float peaks[4], float dt) {
-  const bool spectrum = view_ == View::Spectrum, phase = view_ == View::Phase;
-  auto feed_view = [&](const float* stereo, size_t frames, uint32_t rate) {
-    if (spectrum) {
-      if (spectrum_.Rate() != rate) spectrum_.Reset(rate);
-      spectrum_.Push(stereo, frames);
-    } else if (phase) {
-      if (rate != phase_rate_) {
-        phase_.Reset(rate);
-        phase_rate_ = rate;
-      }
-      phase_.Push(stereo, frames);
-    }
-  };
-  auto output = [&](const float* stereo, size_t frames, uint32_t rate) {
-    if (loudness_.Rate() != rate) loudness_.Reset(rate);
-    loudness_.Process(stereo, frames);
-    if (source_ == 0) feed_view(stereo, frames, rate);
-  };
-  auto inputs = [&](const float* stereo, size_t frames, uint32_t rate) {
-    if (source_ == 1) feed_view(stereo, frames, rate);
-  };
-  meters_.Read(peaks, output, inputs);
-  if (!Visible() && snapshot_path_.empty()) return;
-
-  LoudnessView& l = model_.loudness;
-  l.momentary = loudness_.Momentary();
-  l.short_term = loudness_.ShortTerm();
-  l.integrated = loudness_.Integrated();
-  l.range = loudness_.Range();
-  l.momentary_max = loudness_.MomentaryMax();
-  l.short_term_max = loudness_.ShortTermMax();
-  l.true_peak_max = loudness_.TruePeakMax();
-  l.seconds = loudness_.Seconds();
-  if (view_ == View::Loudness) {
-    l.momentary_history.assign(loudness_.MomentaryHistory().begin(), loudness_.MomentaryHistory().end());
-    l.short_term_history.assign(loudness_.ShortTermHistory().begin(), loudness_.ShortTermHistory().end());
-  }
-  if (spectrum) {
-    spectrum_.Update(kSpectrumColumns, smoothing_ ? 1.0 / 3.0 : 1.0 / 6.0, dt);
-    model_.spectrum.level = spectrum_.Level();
-    model_.spectrum.peak = spectrum_.Peak();
-  }
-  if (phase) {
-    model_.phase.correlation = phase_.Correlation();
-    model_.phase.gain_db = phase_.GainDb();
-    phase_.Points(&model_.phase.points);
-  }
-}
-
 // Switching tabs or sources starts the spectrum and phase meter over, without the other source's history.
 void App::SetView(View view, int source) {
-  if (view == view_ && source == source_) return;
-  view_ = view;
-  source_ = source;
-  WriteSetting(L"View", static_cast<DWORD>(view_));
-  WriteSetting(L"AnalysisSource", static_cast<DWORD>(source_));
-  spectrum_ = {};
-  phase_ = {};
-  phase_rate_ = 0;
+  if (view == model_.view && source == model_.source) return;
+  WriteSetting(L"View", static_cast<DWORD>(view));
+  WriteSetting(L"AnalysisSource", static_cast<DWORD>(source));
+  model_.view = view;
+  model_.source = source;
   model_.spectrum = {};
   model_.phase = {};
+  analyzer_.Select(view, source);
   MetersVisible();
 }
 
@@ -1805,7 +1476,7 @@ void App::UpdateTray() {
   if (!snapshot_path_.empty()) return;
   std::wstring tip = L"Mbox Hub \x2014 " + model_.status;
   if (status_.presence == DeviceLink::Presence::OpenFirmware) tip += L" \x00B7 " + Bcd(status_.firmware);
-  if (status_.dropouts) tip += Printf(L" \x00B7 %u dropout%s", status_.dropouts, status_.dropouts == 1 ? L"" : L"s");
+  if (status_.dropouts) tip += Printf(L" \x00B7 %u dropout%ls", status_.dropouts, status_.dropouts == 1 ? L"" : L"s");
   if (tip == tray_tip_) return;
   tray_tip_ = tip;
   wcsncpy_s(tray_.szTip, tip.c_str(), _TRUNCATE);

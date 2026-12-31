@@ -1,5 +1,8 @@
 #include "hub/maintenance.h"
+#include "hub/maintenance_win.h"
 
+#include <windows.h>
+#include <winusb.h>
 #include <cfgmgr32.h>
 #include <winioctl.h>
 #include <initguid.h>  // defines GUID_DEVINTERFACE_USB_HUB in this translation unit
@@ -12,7 +15,8 @@
 #include <cstring>
 #include <vector>
 
-const GUID MaintenanceLink::kInterfaceGuid = {
+// {74C63992-EFBC-429E-9653-C0BAA33F1EBC}, firmware/src/descriptors.c
+static const GUID kInterfaceGuid = {
     0x74c63992, 0xefbc, 0x429e, {0x96, 0x53, 0xc0, 0xba, 0xa3, 0x3f, 0x1e, 0xbc}};
 
 namespace {
@@ -53,7 +57,19 @@ std::wstring StringFromDescriptor(const uint8_t* data, ULONG got) {
 
 }  // namespace
 
-std::string Win32Text(DWORD error) {
+struct MaintenanceLink::Handles {
+  HANDLE file = INVALID_HANDLE_VALUE;
+  WINUSB_INTERFACE_HANDLE usb = nullptr;
+};
+
+MaintenanceLink::MaintenanceLink() : handles_(std::make_unique<Handles>()) {}
+MaintenanceLink::~MaintenanceLink() { Close(); }
+
+bool IsInUse(UsbError error) {
+  return error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION || error == ERROR_BUSY;
+}
+
+std::string ErrorText(UsbError error) {
   char* buffer = nullptr;
   DWORD length = FormatMessageA(
       FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, error,
@@ -64,16 +80,16 @@ std::string Win32Text(DWORD error) {
   return text + " (" + std::to_string(error) + ")";
 }
 
-DWORD MaintenanceLink::Open(ULONG timeout_ms) {
+UsbError MaintenanceLink::Open(unsigned timeout_ms) {
   Close();
   std::wstring path = FindInterface(kInterfaceGuid, nullptr);
   if (path.empty()) return ERROR_NOT_FOUND;
-  file_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+  handles_->file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-  if (file_ == INVALID_HANDLE_VALUE) return GetLastError();
-  if (!WinUsb_Initialize(file_, &usb_)) {
+  if (handles_->file == INVALID_HANDLE_VALUE) return GetLastError();
+  if (!WinUsb_Initialize(handles_->file, &handles_->usb)) {
     DWORD error = GetLastError();
-    usb_ = nullptr;
+    handles_->usb = nullptr;
     Close();
     return error;
   }
@@ -81,53 +97,52 @@ DWORD MaintenanceLink::Open(ULONG timeout_ms) {
 }
 
 void MaintenanceLink::Close() {
-  if (usb_) {
-    WinUsb_Free(usb_);
-    usb_ = nullptr;
+  if (handles_->usb) {
+    WinUsb_Free(handles_->usb);
+    handles_->usb = nullptr;
   }
-  if (file_ != INVALID_HANDLE_VALUE) {
-    CloseHandle(file_);
-    file_ = INVALID_HANDLE_VALUE;
+  if (handles_->file != INVALID_HANDLE_VALUE) {
+    CloseHandle(handles_->file);
+    handles_->file = INVALID_HANDLE_VALUE;
   }
 }
 
-DWORD MaintenanceLink::SetTimeout(ULONG timeout_ms) {
-  if (!usb_) return ERROR_INVALID_HANDLE;
-  return WinUsb_SetPipePolicy(usb_, 0, PIPE_TRANSFER_TIMEOUT, sizeof timeout_ms, &timeout_ms) ? ERROR_SUCCESS
+UsbError MaintenanceLink::SetTimeout(unsigned timeout_ms) {
+  if (!handles_->usb) return ERROR_INVALID_HANDLE;
+  ULONG timeout = timeout_ms;
+  return WinUsb_SetPipePolicy(handles_->usb, 0, PIPE_TRANSFER_TIMEOUT, sizeof timeout, &timeout) ? ERROR_SUCCESS
                                                                                               : GetLastError();
 }
 
-DWORD MaintenanceLink::ControlIn(uint8_t request, uint16_t value, uint16_t index, void* data, uint16_t length,
-                                 ULONG* got) {
-  if (!usb_) return ERROR_INVALID_HANDLE;
+UsbError MaintenanceLink::ControlIn(uint8_t request, uint16_t value, uint16_t index, void* data, uint16_t length,
+                                    unsigned* got) {
+  if (!handles_->usb) return ERROR_INVALID_HANDLE;
   WINUSB_SETUP_PACKET setup{kVendorIn, request, value, index, length};
   ULONG done = 0;
-  BOOL ok = WinUsb_ControlTransfer(usb_, setup, static_cast<PUCHAR>(data), length, &done, nullptr);
+  BOOL ok = WinUsb_ControlTransfer(handles_->usb, setup, static_cast<PUCHAR>(data), length, &done, nullptr);
   if (got) *got = done;
   return ok ? ERROR_SUCCESS : GetLastError();
 }
 
-DWORD MaintenanceLink::ControlOut(uint8_t request, uint16_t value, uint16_t index) {
-  if (!usb_) return ERROR_INVALID_HANDLE;
+UsbError MaintenanceLink::ControlOut(uint8_t request, uint16_t value, uint16_t index) {
+  if (!handles_->usb) return ERROR_INVALID_HANDLE;
   WINUSB_SETUP_PACKET setup{kVendorOut, request, value, index, 0};
   ULONG done = 0;
-  return WinUsb_ControlTransfer(usb_, setup, nullptr, 0, &done, nullptr) ? ERROR_SUCCESS : GetLastError();
+  return WinUsb_ControlTransfer(handles_->usb, setup, nullptr, 0, &done, nullptr) ? ERROR_SUCCESS : GetLastError();
 }
 
-DWORD MaintenanceLink::Peek(uint16_t address, uint8_t* data, uint16_t length) {
-  ULONG got = 0;
-  DWORD error = ControlIn(kPeek, address, 0, data, length, &got);
+UsbError MaintenanceLink::Peek(uint16_t address, uint8_t* data, uint16_t length) {
+  unsigned got = 0;
+  UsbError error = ControlIn(kPeek, address, 0, data, length, &got);
   if (!error && got != length) error = ERROR_BAD_LENGTH;
   return error;
 }
 
-DWORD MaintenanceLink::Poke(uint16_t address, uint8_t value) { return ControlOut(kPoke, address, value); }
-
-DWORD MaintenanceLink::ReadString(uint8_t index, std::wstring* text) {
-  if (!usb_) return ERROR_INVALID_HANDLE;
+UsbError MaintenanceLink::ReadString(uint8_t index, std::wstring* text) {
+  if (!handles_->usb) return ERROR_INVALID_HANDLE;
   uint8_t buffer[kStringMax] = {};
   ULONG got = 0;
-  if (!WinUsb_GetDescriptor(usb_, USB_STRING_DESCRIPTOR_TYPE, index, kEnglish, buffer, kStringMax, &got)) {
+  if (!WinUsb_GetDescriptor(handles_->usb, USB_STRING_DESCRIPTOR_TYPE, index, kEnglish, buffer, kStringMax, &got)) {
     return GetLastError();
   }
   *text = StringFromDescriptor(buffer, got);

@@ -6,19 +6,21 @@
 // device that Windows' own driver (usbaudio.sys) plays to and records from.
 #pragma once
 
-#include <windows.h>
-#include <audiopolicy.h>
-#include <mmdeviceapi.h>
-#include <wrl/client.h>
-
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <ctime>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "hub/eeprom.h"
+
+class SystemProbe;  // hub/system_probe.h
 
 class DeviceLink {
  public:
@@ -37,7 +39,7 @@ class DeviceLink {
   };
 
   struct Dropout {
-    SYSTEMTIME time;  // local time
+    std::time_t time = 0;
     std::string text;
     bool continuation = false;  // the summary of a dropout that lasted several polls (log it, don't notify)
   };
@@ -63,9 +65,9 @@ class DeviceLink {
     std::wstring instance;  // the composite USB device's instance ID
     uint16_t firmware = 0;  // bcdDevice, from the hardware ID's REV_xxxx
     bool audio_ok = false;  // interface 0 runs on Windows' audio driver
-    ULONG audio_problem = 0;
+    unsigned long audio_problem = 0;
     Maintenance maintenance = Maintenance::Missing;
-    ULONG maintenance_problem = 0;
+    unsigned long maintenance_problem = 0;
 
     // Clock lock (vendor request 0x09), only through the maintenance interface.
     bool clock_valid = false;
@@ -78,9 +80,10 @@ class DeviceLink {
     int rate = 0;
     bool rate_reported = false;  // the firmware reported it (otherwise 48 kHz is assumed)
     uint8_t streams = 0;         // v0.24+: bit 0 the playback interface is on, bit 1 the capture interface
-    // Windows' shared-mode rates for the Mbox's speakers and microphone (Sound settings > Advanced), 0 if
+    // On Windows the shared-mode rates of the Mbox's speakers and microphone (Sound settings > Advanced), on Linux the
+    // rates of the open streams; 0 if
     // unknown. When they differ, the stream that starts second fails while the other runs (v0.24+).
-    int windows_play_rate = 0, windows_rec_rate = 0;
+    int system_play_rate = 0, system_rec_rate = 0;
 
     // Stream counters (string 0x49, diag.c, firmware v0.23+). They restart when playback starts, which
     // changes the stream number, and wrap at 10000h: the hub works with differences between polls.
@@ -108,7 +111,8 @@ class DeviceLink {
 
   using LogFn = std::function<void(const std::string&)>;
 
-  ~DeviceLink() { Stop(); }
+  DeviceLink();
+  ~DeviceLink();
 
   // `changed` and `dropout` run on the link's thread. Without `dropout` the link doesn't look for dropouts.
   void Start(std::function<void()> changed, LogFn log, std::function<void(const Dropout&)> dropout);
@@ -124,15 +128,18 @@ class DeviceLink {
   bool ResetConverters();
 
  private:
+  using Clock = std::chrono::steady_clock;
+  using Time = Clock::time_point;
+
   struct ClockSample {
     uint16_t frame, capture;
     int rate;
-    LARGE_INTEGER time;
+    Time time;
   };
   struct CounterSample {
     uint16_t sofs, missed, overflows;
     uint8_t stream;
-    LARGE_INTEGER time;
+    Time time;
     bool playing;
   };
   struct DropoutRun {  // consecutive polls that looked like a dropout
@@ -146,45 +153,39 @@ class DeviceLink {
   void Poll();
   void RunInstall();
   void RunConverterReset();
-  void ScanPnp(Status* status, uint64_t* arrival);  // arrival: Windows' last arrival time of the Mbox, or 0
-  void TakeClock(const uint8_t* reply, ULONG length, LARGE_INTEGER now);  // 8 bytes (up to v0.23) or 12
-  void ReadWindowsRates();
-  void TakeCounters(const std::wstring& text, LARGE_INTEGER now, bool playing);
-  bool WindowsPlaying();
+  void TakeClock(const uint8_t* reply, unsigned length, Time now);  // 8 bytes (up to v0.23) or 12
+  void TakeCounters(const std::wstring& text, Time now, bool playing);
   void AddDropout(const std::string& text);
   void EndRun();
   std::string RunText(double last_dt) const;
-  double Seconds(LARGE_INTEGER from, LARGE_INTEGER to) const;
+  static double Seconds(Time from, Time to) { return std::chrono::duration<double>(to - from).count(); }
   void Changed();
 
   std::function<void()> changed_;
   LogFn log_;
   std::function<void(const Dropout&)> on_dropout_;
-  HANDLE stop_event_ = nullptr;
-  HANDLE wake_event_ = nullptr;
   std::thread thread_;
-  LARGE_INTEGER frequency_{};
 
   // Link thread only.
   bool have_clock_ = false, have_counters_ = false;
   ClockSample last_clock_{};
   CounterSample last_counters_{};
-  LARGE_INTEGER stream_start_{};  // when the counters were seen to restart; 0 if not seen
+  Time stream_start_{};           // when the counters were seen to restart; zero if not seen
   int stream_id_ = -1;            // the firmware's stream number that stream_start_ belongs to
   std::deque<double> missed_history_;  // frames without a packet per second at recent quiet polls
   DropoutRun run_;
-  Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator_;
-  Microsoft::WRL::ComPtr<IAudioSessionManager2> sessions_;
-  uint64_t audio_service_ = 0;  // AudioServiceInstance() when the two above were made
+  std::unique_ptr<SystemProbe> probe_;
   Maintenance last_maintenance_ = Maintenance::Missing;
   Presence last_presence_ = Presence::Absent;
   bool polled_ = false;
-  uint64_t connected_at_ = 0;  // when the Mbox last connected, as a FILETIME (UTC)
+  Time connected_at_{};  // when the Mbox last connected
 
   mutable std::mutex mutex_;
+  std::condition_variable wake_;
+  bool stop_ = false;
   Status status_;
   bool install_pending_ = false;
   bool reset_pending_ = false;
-  ULONGLONG install_finished_ = 0;
+  Time install_finished_{};
   FirmwareImage pending_image_;
 };

@@ -1,13 +1,17 @@
 # Mbox Hub: the tray app that shows the Mbox's meters and health, logs dropouts and updates its firmware.
 add_executable(mbox2hub WIN32
   analysis.cpp
+  analyzer.cpp
   app.cpp
   asio_driver.cpp
   device_link.cpp
   eeprom.cpp
-  maintenance.cpp
+  maintenance_win.cpp
   meters.cpp
+  model.cpp
   setup.cpp
+  system_probe_win.cpp
+  text.cpp
   ui.cpp
   update.cpp
   usb_ids.cpp

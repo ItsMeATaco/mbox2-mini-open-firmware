@@ -1,33 +1,26 @@
 #include "hub/device_link.h"
 
-#include <cfgmgr32.h>
-#include <objbase.h>
-
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
-#include <cwctype>
+#include <cstdlib>
+#include <cwchar>
 
-#include "hub/meters.h"
-#include "hub/usb_ids.h"
+#include "hub/system_probe.h"
 
 namespace {
 
-constexpr DWORD kPollMs = 1000;
+constexpr int kPollMs = 1000;
 constexpr uint8_t kCountersString = 0x49;  // diag.c
 constexpr double kMclkPerSample = 256.0;  // MCLK = 256 x the sample rate: 12288 cycles per 1 ms USB frame at 48 kHz
-// Each endpoint's shared-mode format (Sound settings > Advanced): PKEY_AudioEngine_DeviceFormat, a WAVEFORMATEX.
-const PROPERTYKEY kDeviceFormatKey = {{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
 constexpr size_t kMaxRecent = 50;
 constexpr size_t kHistory = 30;
-// Windows' arrival time of a device: DEVPKEY_Device_LastArrivalDate, a FILETIME.
-const DEVPROPKEY kLastArrivalKey = {{0x83da6326, 0x97a6, 0x4088, {0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29}}, 102};
 // After an install the Mbox reboots, which unplugs it from USB for a moment; by this long after the install it
 // is back. An absence after that is a replug (which an image before v0.27 asks for) or an unplug.
-constexpr ULONGLONG kRebootGraceMs = 15000;
+constexpr double kRebootGrace = 15.0;
 // How long after the Mbox connects a converter reset may include the ADC. Sooner after power-up an ADC reset
 // left input 2 pinned for about 8 s (firmware/src/audio.c).
-constexpr uint64_t kAdcResetDelay = 15ull * 10000000;  // FILETIME units
+constexpr double kAdcResetDelay = 15.0;
 
 // Dropout rule. Measured 2026-10-16 with playback running: "frames with no packet seen" rises with every
 // control request, whatever it asks (about 0.45 per SETUP and per 8-byte packet: 5 for a read of string
@@ -37,86 +30,6 @@ constexpr double kDefaultUsualPerPoll = 3.0;
 constexpr double kMissedMargin = 10.0;
 // The counters are 16 bits and wrap after 65 s of playback: differences over a longer gap are ambiguous.
 constexpr double kMaxCounterGap = 30.0;
-
-std::wstring Upper(std::wstring s) {
-  for (auto& c : s) c = static_cast<wchar_t>(std::towupper(c));
-  return s;
-}
-
-std::wstring DeviceId(DEVINST devinst) {
-  wchar_t id[MAX_DEVICE_ID_LEN] = {};
-  return CM_Get_Device_IDW(devinst, id, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS ? id : L"";
-}
-
-// Started without a problem: problem stays 0. Otherwise problem gets the Device Manager code, or
-// CM_PROB_NOT_CONFIGURED when there is none.
-bool DevnodeOk(DEVINST devinst, ULONG* problem) {
-  ULONG status = 0;
-  *problem = 0;
-  if (CM_Get_DevNode_Status(&status, problem, devinst, 0) != CR_SUCCESS) {
-    *problem = CM_PROB_NOT_CONFIGURED;
-    return false;
-  }
-  if (status & DN_HAS_PROBLEM) return false;
-  *problem = 0;
-  if (!(status & DN_STARTED)) {
-    *problem = CM_PROB_NOT_CONFIGURED;
-    return false;
-  }
-  return true;
-}
-
-uint64_t SystemNow() {
-  FILETIME now;
-  GetSystemTimeAsFileTime(&now);
-  return static_cast<uint64_t>(now.dwHighDateTime) << 32 | now.dwLowDateTime;
-}
-
-uint64_t LastArrival(DEVINST devinst) {
-  DEVPROPTYPE type = 0;
-  FILETIME time{};
-  ULONG size = sizeof time;
-  if (CM_Get_DevNode_PropertyW(devinst, &kLastArrivalKey, &type, reinterpret_cast<PBYTE>(&time), &size, 0) !=
-          CR_SUCCESS ||
-      type != DEVPROP_TYPE_FILETIME) {
-    return 0;
-  }
-  return static_cast<uint64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime;
-}
-
-// bcdDevice from the hardware IDs' REV_xxxx.
-uint16_t FirmwareRevision(DEVINST devinst) {
-  ULONG size = 0;
-  CM_Get_DevNode_Registry_PropertyW(devinst, CM_DRP_HARDWAREID, nullptr, nullptr, &size, 0);
-  if (!size) return 0;
-  std::wstring ids(size / sizeof(wchar_t) + 1, L'\0');
-  if (CM_Get_DevNode_Registry_PropertyW(devinst, CM_DRP_HARDWAREID, nullptr, ids.data(), &size, 0) != CR_SUCCESS) {
-    return 0;
-  }
-  for (const wchar_t* id = ids.c_str(); *id; id += wcslen(id) + 1) {
-    std::wstring upper = Upper(id);
-    size_t at = upper.find(L"&REV_");
-    if (at != std::wstring::npos) return static_cast<uint16_t>(wcstoul(upper.c_str() + at + 5, nullptr, 16));
-  }
-  return 0;
-}
-
-// This hub or another copy of it, such as a --snapshot run next to the one in the tray. Windows reports a
-// running exe's current name, so a hub moved aside for a rebuild (mbox2hub.exe.old) counts too.
-bool IsHubProcess(DWORD process) {
-  if (process == GetCurrentProcessId()) return true;
-  HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
-  if (!handle) return false;
-  wchar_t path[1024];
-  DWORD size = ARRAYSIZE(path);
-  bool hub = false;
-  if (QueryFullProcessImageNameW(handle, 0, path, &size)) {
-    const wchar_t* slash = wcsrchr(path, L'\\');
-    hub = _wcsnicmp(slash ? slash + 1 : path, L"mbox2hub.exe", 12) == 0;
-  }
-  CloseHandle(handle);
-  return hub;
-}
 
 std::string Printf(const char* format, ...) {
   char buffer[256];
@@ -129,26 +42,25 @@ std::string Printf(const char* format, ...) {
 
 }  // namespace
 
+DeviceLink::DeviceLink() = default;
+DeviceLink::~DeviceLink() { Stop(); }
+
 void DeviceLink::Start(std::function<void()> changed, LogFn log, std::function<void(const Dropout&)> dropout) {
   Stop();
   changed_ = std::move(changed);
   log_ = std::move(log);
   on_dropout_ = std::move(dropout);
-  QueryPerformanceFrequency(&frequency_);
-  stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  wake_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  stop_ = false;
   thread_ = std::thread(&DeviceLink::Run, this);
 }
 
 void DeviceLink::Stop() {
-  if (stop_event_) SetEvent(stop_event_);
-  if (thread_.joinable()) thread_.join();
-  for (HANDLE* event : {&stop_event_, &wake_event_}) {
-    if (*event) {
-      CloseHandle(*event);
-      *event = nullptr;
-    }
+  {
+    std::lock_guard lock(mutex_);
+    stop_ = true;
   }
+  wake_.notify_all();
+  if (thread_.joinable()) thread_.join();
 }
 
 DeviceLink::Status DeviceLink::GetStatus() const {
@@ -169,7 +81,7 @@ bool DeviceLink::StartInstall(FirmwareImage image) {
     status_.install.replug = pending_image_.NeedsReplug();
     status_.can_reset = false;
   }
-  SetEvent(wake_event_);
+  wake_.notify_all();
   return true;
 }
 
@@ -179,7 +91,7 @@ bool DeviceLink::ResetConverters() {
     if (!status_.can_reset || reset_pending_ || install_pending_) return false;
     reset_pending_ = true;
   }
-  SetEvent(wake_event_);
+  wake_.notify_all();
   return true;
 }
 
@@ -187,12 +99,8 @@ void DeviceLink::Changed() {
   if (changed_) changed_();
 }
 
-double DeviceLink::Seconds(LARGE_INTEGER from, LARGE_INTEGER to) const {
-  return static_cast<double>(to.QuadPart - from.QuadPart) / frequency_.QuadPart;
-}
-
 void DeviceLink::Run() {
-  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  probe_ = std::make_unique<SystemProbe>();
   for (;;) {
     bool install, reset;
     {
@@ -206,68 +114,16 @@ void DeviceLink::Run() {
       if (reset) RunConverterReset();
       Poll();
     }
-    HANDLE events[2] = {stop_event_, wake_event_};
-    if (WaitForMultipleObjects(2, events, FALSE, kPollMs) == WAIT_OBJECT_0) break;
+    std::unique_lock lock(mutex_);
+    wake_.wait_for(lock, std::chrono::milliseconds(kPollMs), [&] { return stop_ || install_pending_ || reset_pending_; });
+    if (stop_) break;
   }
-  CoUninitialize();
-}
-
-void DeviceLink::ScanPnp(Status* s, uint64_t* arrival) {
-  *arrival = 0;
-  s->presence = Presence::Absent;
-  s->instance.clear();
-  s->firmware = 0;
-  s->audio_ok = false;
-  s->audio_problem = 0;
-  s->maintenance = Maintenance::Missing;
-  s->maintenance_problem = 0;
-
-  const ULONG flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
-  ULONG length = 0;
-  if (CM_Get_Device_ID_List_SizeW(&length, L"USB", flags) != CR_SUCCESS || length <= 1) return;
-  std::wstring list(length, L'\0');
-  if (CM_Get_Device_ID_ListW(L"USB", list.data(), length, flags) != CR_SUCCESS) return;
-  DEVINST device = 0;
-  for (const wchar_t* id = list.c_str(); *id; id += wcslen(id) + 1) {
-    std::wstring upper = Upper(id);
-    if (upper.rfind(L"USB\\VID_0DBA&PID_3000\\", 0) == 0 && s->presence == Presence::Absent) {
-      s->presence = Presence::AvidFirmware;
-    } else if (upper.rfind(L"USB\\VID_0451&PID_3200\\", 0) == 0 && s->presence == Presence::Absent) {
-      s->presence = Presence::BootRom;
-    } else if (HasOpenFirmwareId(upper) &&
-               CM_Locate_DevNodeW(&device, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS &&
-               IsOpenFirmwareMbox(device)) {  // not another gadget on pid.codes' shared test ID
-      s->presence = Presence::OpenFirmware;
-      s->instance = id;
-      break;
-    }
-  }
-  if (s->presence != Presence::OpenFirmware) return;
-
-  s->firmware = FirmwareRevision(device);
-  *arrival = LastArrival(device);
-  bool found_audio = false;
-  DEVINST child = 0;
-  for (CONFIGRET cr = CM_Get_Child(&child, device, 0); cr == CR_SUCCESS; cr = CM_Get_Sibling(&child, child, 0)) {
-    std::wstring id = Upper(DeviceId(child));
-    if (id.find(L"&MI_00\\") != std::wstring::npos) {
-      found_audio = true;
-      s->audio_ok = DevnodeOk(child, &s->audio_problem);
-    } else if (id.find(L"&MI_03\\") != std::wstring::npos) {
-      ULONG problem = 0;
-      s->maintenance = DevnodeOk(child, &problem) ? Maintenance::Ready : Maintenance::NotLoaded;
-      s->maintenance_problem = problem;
-    }
-  }
-  if (!found_audio) s->audio_problem = CM_PROB_NOT_CONFIGURED;
+  probe_.reset();
 }
 
 void DeviceLink::Poll() {
-  Status pnp;
-  uint64_t arrival = 0;
-  ScanPnp(&pnp, &arrival);
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
+  const SystemProbe::Device pnp = probe_->Scan();
+  const Time now = Clock::now();
 
   bool arrived = false, left = false;
   {
@@ -283,7 +139,7 @@ void DeviceLink::Poll() {
     s.audio_problem = pnp.audio_problem;
     s.maintenance = pnp.maintenance;
     s.maintenance_problem = pnp.maintenance_problem;
-    const bool rebooting = GetTickCount64() - install_finished_ < kRebootGraceMs;
+    const bool rebooting = install_finished_ != Time{} && Seconds(install_finished_, now) < kRebootGrace;
     if (pnp.presence != Presence::OpenFirmware) {
       s.clock_valid = s.counters_valid = s.streaming = false;
       // An unplug, or the replug that an image before v0.27 asks for, ends the install's message.
@@ -294,23 +150,25 @@ void DeviceLink::Poll() {
       s.install = {};  // back from the install's reboot: that's all v0.27+ needs
     }
 
-    // When the Mbox connected: Windows' arrival time if the hub found it already there, else when the hub saw
-    // it arrive (the later of the two, in case Windows' time lags).
-    if (arrived) connected_at_ = polled_ || !arrival ? SystemNow() : arrival;
+    // When the Mbox connected: the system's word for it if the hub found it already there, else when the hub saw it
+    // arrive (the later of the two, in case the system's time lags).
+    const Time arrival = pnp.connected_seconds < 0
+                             ? Time{}
+                             : now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(pnp.connected_seconds));
+    if (arrived) connected_at_ = polled_ || arrival == Time{} ? now : arrival;
     connected_at_ = std::max(connected_at_, arrival);
     polled_ = true;
     s.can_reset = pnp.presence == Presence::OpenFirmware && pnp.firmware >= MaintenanceLink::kConvResetFirmware &&
                   pnp.maintenance == Maintenance::Ready && s.install.state != Install::State::Running &&
                   !(s.install.state == Install::State::Done && rebooting) && !install_pending_;
-    s.reset_adc = SystemNow() - connected_at_ >= kAdcResetDelay;
+    s.reset_adc = Seconds(connected_at_, now) >= kAdcResetDelay;
   }
   if (arrived || left) {
     EndRun();
     have_clock_ = have_counters_ = false;
-    stream_start_.QuadPart = 0;
+    stream_start_ = {};
     stream_id_ = -1;
     missed_history_.clear();
-    sessions_.Reset();
   }
   if (arrived) {
     log_(Printf("Mbox connected: open firmware v%x.%02x%s", pnp.firmware >> 8, pnp.firmware & 0xFF,
@@ -328,30 +186,29 @@ void DeviceLink::Poll() {
     return;
   }
 
-  // Counters and clock: through the maintenance interface if Windows loaded it, else the counters alone
-  // through the USB hub.
-  const bool playing = WindowsPlaying();
+  // Counters and clock: through the maintenance interface if it's there, else the counters alone some other way.
+  const bool playing = probe_->Playing();
   Maintenance maintenance = pnp.maintenance;
   std::wstring counters;
-  DWORD error = ERROR_NOT_FOUND;
+  UsbError error = 1;
   bool clock_ok = false;
   uint8_t clock[12] = {};
-  ULONG clock_length = 0;
+  unsigned clock_length = 0;
   if (maintenance == Maintenance::Ready) {
     MaintenanceLink link;
-    DWORD open = link.Open();
-    if (open == ERROR_ACCESS_DENIED || open == ERROR_SHARING_VIOLATION || open == ERROR_BUSY) {
+    const UsbError open = link.Open();
+    if (IsInUse(open)) {
       maintenance = Maintenance::InUse;
     } else if (open) {
       maintenance = Maintenance::Error;
-      if (last_maintenance_ != Maintenance::Error) log_("Opening the maintenance interface failed: " + Win32Text(open));
+      if (last_maintenance_ != Maintenance::Error) log_("Opening the maintenance interface failed: " + ErrorText(open));
     } else {
       clock_ok = !link.ControlIn(MaintenanceLink::kClockStat, 0, 0, clock, sizeof clock, &clock_length) &&
                  (clock_length == 8 || clock_length == 12);
       error = link.ReadString(kCountersString, &counters);
     }
   }
-  if (maintenance != Maintenance::Ready) error = ReadStringThroughHub(pnp.instance, kCountersString, &counters);
+  if (maintenance != Maintenance::Ready) error = probe_->ReadString(pnp.instance, kCountersString, &counters);
   if (maintenance != last_maintenance_) {
     if (maintenance == Maintenance::NotLoaded) {
       log_(Printf("Windows didn't load the Mbox's maintenance interface (Device Manager code %lu); "
@@ -369,7 +226,13 @@ void DeviceLink::Poll() {
     if (!clock_ok) status_.clock_valid = false;
     if (error) status_.counters_valid = false;
   }
-  ReadWindowsRates();
+  int play_rate = 0, record_rate = 0;
+  probe_->Rates(&play_rate, &record_rate);
+  {
+    std::lock_guard lock(mutex_);
+    status_.system_play_rate = play_rate;
+    status_.system_rec_rate = record_rate;
+  }
   if (clock_ok) {
     TakeClock(clock, clock_length, now);
   } else {
@@ -383,7 +246,7 @@ void DeviceLink::Poll() {
   Changed();
 }
 
-void DeviceLink::TakeClock(const uint8_t* r, ULONG length, LARGE_INTEGER now) {
+void DeviceLink::TakeClock(const uint8_t* r, unsigned length, Time now) {
   const bool reported = length >= 12;
   const int rate = reported ? r[8] | r[9] << 8 | r[10] << 16 : 48000;
   ClockSample sample{static_cast<uint16_t>((r[0] | r[1] << 8) & 0x7FF), static_cast<uint16_t>(r[2] | r[3] << 8), rate,
@@ -423,82 +286,11 @@ void DeviceLink::TakeClock(const uint8_t* r, ULONG length, LARGE_INTEGER now) {
   }
 }
 
-// The rate of each Mbox endpoint's shared-mode format, as Windows' audio engine will open it.
-void DeviceLink::ReadWindowsRates() {
-  int rates[2] = {};
-  if (enumerator_) {
-    for (int i = 0; i < 2; ++i) {
-      Microsoft::WRL::ComPtr<IMMDevice> device = FindMboxEndpoint(enumerator_.Get(), i ? eCapture : eRender);
-      Microsoft::WRL::ComPtr<IPropertyStore> store;
-      PROPVARIANT value;
-      PropVariantInit(&value);
-      if (device && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &store)) &&
-          SUCCEEDED(store->GetValue(kDeviceFormatKey, &value)) && value.vt == VT_BLOB &&
-          value.blob.cbSize >= sizeof(WAVEFORMATEX)) {
-        rates[i] = static_cast<int>(reinterpret_cast<const WAVEFORMATEX*>(value.blob.pBlobData)->nSamplesPerSec);
-      }
-      PropVariantClear(&value);
-    }
-  }
-  std::lock_guard lock(mutex_);
-  status_.windows_play_rate = rates[0];
-  status_.windows_rec_rate = rates[1];
-}
-
-// Whether any program has an active audio session on the Mbox's speakers. When the last one stops,
-// Windows keeps the Mbox's playback interface on for a few seconds with no packets (it pauses the stream
-// before closing it), and does the same for several seconds after the Mbox is plugged in: that's not a
-// dropout.
-bool DeviceLink::WindowsPlaying() {
-  uint64_t service = AudioServiceInstance();
-  if (service != audio_service_) {
-    sessions_.Reset();
-    enumerator_.Reset();
-    audio_service_ = service;
-  }
-  if (!enumerator_ &&
-      FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator_)))) {
-    return false;
-  }
-  if (!sessions_) {
-    Microsoft::WRL::ComPtr<IMMDevice> speakers = FindMboxEndpoint(enumerator_.Get(), eRender);
-    if (!speakers ||
-        FAILED(speakers->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &sessions_))) {
-      sessions_.Reset();
-      return false;
-    }
-  }
-  Microsoft::WRL::ComPtr<IAudioSessionEnumerator> list;
-  if (FAILED(sessions_->GetSessionEnumerator(&list))) {
-    sessions_.Reset();  // the endpoint went away; find it again next time
-    return false;
-  }
-  int count = 0;
-  list->GetCount(&count);
-  for (int i = 0; i < count; ++i) {
-    Microsoft::WRL::ComPtr<IAudioSessionControl> session;
-    Microsoft::WRL::ComPtr<IAudioSessionControl2> session2;
-    AudioSessionState state = AudioSessionStateInactive;
-    DWORD process = 0;
-    if (FAILED(list->GetSession(i, &session)) || FAILED(session->GetState(&state)) || state != AudioSessionStateActive) {
-      continue;
-    }
-    // A hub's loopback capture of the speakers (analysis views, a --snapshot run) plays nothing, though it
-    // starts the playback stream without packets.
-    if (SUCCEEDED(session.As(&session2)) && SUCCEEDED(session2->GetProcessId(&process)) && process &&
-        IsHubProcess(process)) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
 // String 0x49: SOFs, frames with 0 / 1 / 2+ packets seen, overflows, timer ticks per frame, bin shift,
 // stream number (diag.c). Firmware before v0.23 sends only the first seven.
-void DeviceLink::TakeCounters(const std::wstring& text, LARGE_INTEGER now, bool playing) {
+void DeviceLink::TakeCounters(const std::wstring& text, Time now, bool playing) {
   unsigned v[8] = {};
-  int fields = swscanf_s(text.c_str(), L"%x %x %x %x %x %x %x %x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+  int fields = std::swscanf(text.c_str(), L"%x %x %x %x %x %x %x %x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
                          &v[6], &v[7]);
   if (fields < 8) {
     have_counters_ = false;
@@ -519,11 +311,11 @@ void DeviceLink::TakeCounters(const std::wstring& text, LARGE_INTEGER now, bool 
   const bool restarted = had && c.stream != p.stream;
   if (restarted) {
     EndRun();
-    stream_start_.QuadPart = now.QuadPart - static_cast<LONGLONG>(c.sofs) * frequency_.QuadPart / 1000;
+    stream_start_ = now - std::chrono::milliseconds(c.sofs);
     stream_id_ = c.stream;
     log_("Playback stream started");
   } else if (!had && c.stream != stream_id_) {
-    stream_start_.QuadPart = 0;  // a stream that started while the hub wasn't watching
+    stream_start_ = {};  // a stream that started while the hub wasn't watching
     stream_id_ = c.stream;
   }
 
@@ -583,7 +375,7 @@ void DeviceLink::TakeCounters(const std::wstring& text, LARGE_INTEGER now, bool 
     s.streaming = streaming;
     s.paused = streaming && paused;
     s.playing = playing;
-    s.stream_seconds = streaming && stream_start_.QuadPart ? Seconds(stream_start_, now) : -1.0;
+    s.stream_seconds = streaming && stream_start_ != Time{} ? Seconds(stream_start_, now) : -1.0;
     s.missed_rate = rate;
     s.missed_usual = usual;
   }
@@ -634,7 +426,7 @@ void DeviceLink::EndRun() {
   run_.active = false;
   if (run_.polls < 2 || !on_dropout_) return;
   Dropout summary;
-  GetLocalTime(&summary.time);
+  summary.time = std::time(nullptr);
   summary.text = Printf("%s (ended after %.0f s)", RunText(0.0).c_str(), run_.seconds);
   summary.continuation = true;
   on_dropout_(summary);
@@ -642,7 +434,7 @@ void DeviceLink::EndRun() {
 
 void DeviceLink::AddDropout(const std::string& text) {
   Dropout event;
-  GetLocalTime(&event.time);
+  event.time = std::time(nullptr);
   event.text = text;
   {
     std::lock_guard lock(mutex_);
@@ -663,11 +455,11 @@ void DeviceLink::RunInstall() {
   log_(Printf("Installing firmware v%d.%02d (%u bytes of code)", image.version / 100, image.version % 100, image.size));
   MaintenanceLink link;
   std::string error;
-  if (DWORD open = link.Open()) {
-    error = "Opening the maintenance interface failed: " + Win32Text(open);
+  if (const UsbError open = link.Open()) {
+    error = "Opening the maintenance interface failed: " + ErrorText(open);
   } else {
     EepromWriter writer(link);
-    ULONGLONG last_report = 0;
+    Time last_report{};
     error = writer.Install(image, [&](const char* stage, int done, int total) {
       {
         std::lock_guard lock(mutex_);
@@ -675,8 +467,8 @@ void DeviceLink::RunInstall() {
         status_.install.done = done;
         status_.install.total = total;
       }
-      ULONGLONG tick = GetTickCount64();
-      if (tick - last_report >= 100 || done == total) {
+      const Time tick = Clock::now();
+      if (tick - last_report >= std::chrono::milliseconds(100) || done == total) {
         last_report = tick;
         Changed();
       }
@@ -687,7 +479,7 @@ void DeviceLink::RunInstall() {
     std::lock_guard lock(mutex_);
     status_.install.state = error.empty() ? Install::State::Done : Install::State::Failed;
     status_.install.error = error;
-    install_finished_ = GetTickCount64();
+    install_finished_ = Clock::now();
   }
   log_(!error.empty()           ? "Firmware install failed: " + error
        : image.NeedsReplug() ? "Firmware installed and the Mbox rebooted; it needs a replug before listening"
@@ -706,14 +498,12 @@ void DeviceLink::RunConverterReset() {
     std::lock_guard lock(mutex_);
     reset_pending_ = false;
   }
-  const bool adc = SystemNow() - connected_at_ >= kAdcResetDelay;
+  const bool adc = Seconds(connected_at_, Clock::now()) >= kAdcResetDelay;
   MaintenanceLink link;
-  DWORD error = link.Open();
+  UsbError error = link.Open();
   // Another hub's once-a-second poll holds the interface for a few milliseconds at a time.
-  for (int attempt = 0;
-       attempt < 10 && (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION || error == ERROR_BUSY);
-       ++attempt) {
-    Sleep(20);
+  for (int attempt = 0; attempt < 10 && IsInUse(error); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     error = link.Open();
   }
   if (!error) {
@@ -721,7 +511,7 @@ void DeviceLink::RunConverterReset() {
                             MaintenanceLink::kConvDac | (adc ? MaintenanceLink::kConvAdc : 0), 0);
   }
   link.Close();
-  const std::string text = error ? Win32Text(error) : "";
+  const std::string text = error ? ErrorText(error) : "";
   {
     std::lock_guard lock(mutex_);
     ++status_.reset.count;

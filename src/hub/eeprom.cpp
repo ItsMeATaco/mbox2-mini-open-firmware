@@ -7,6 +7,8 @@
 #include <iterator>
 #include <stdexcept>
 
+#include "hub/text.h"
+
 namespace {
 
 constexpr uint16_t kI2cCtl = 0xFFC0, kI2cDatO = 0xFFC1, kI2cDatI = 0xFFC2, kI2cAdr = 0xFFC3;
@@ -62,7 +64,11 @@ Header ParseHeader(const uint8_t* h) {
 }  // namespace
 
 std::string LoadFirmwareImage(const std::wstring& path, FirmwareImage* image) {
+#ifdef _WIN32
   FILE* file = _wfopen(path.c_str(), L"rb");
+#else
+  FILE* file = std::fopen(Narrow(path).c_str(), "rb");
+#endif
   if (!file) return "can't open the file";
   std::vector<uint8_t> bytes(kEepromSize + 1);
   size_t n = fread(bytes.data(), 1, bytes.size(), file);
@@ -95,11 +101,11 @@ std::string LoadFirmwareImage(const std::wstring& path, FirmwareImage* image) {
 }
 
 void EepromWriter::Peek(uint16_t address, uint8_t* value) {
-  if (DWORD error = link_.Peek(address, value, 1)) throw std::runtime_error("USB read failed: " + Win32Text(error));
+  if (UsbError error = link_.Peek(address, value, 1)) throw std::runtime_error("USB read failed: " + ErrorText(error));
 }
 
 void EepromWriter::Poke(uint16_t address, uint8_t value) {
-  if (DWORD error = link_.Poke(address, value)) throw std::runtime_error("USB write failed: " + Win32Text(error));
+  if (UsbError error = link_.Poke(address, value)) throw std::runtime_error("USB write failed: " + ErrorText(error));
 }
 
 uint8_t EepromWriter::Ctl() {
