@@ -1,11 +1,10 @@
 // The Windows side of the first install: finding the Mbox in each of its states, getting Microsoft's WinUSB
 // driver onto its DFU interfaces, DFU requests through WinUSB, and the hub requests (descriptors, port cycle).
 //
-// WinUSB goes on as Microsoft documents for a device with no driver of its own (learn.microsoft.com, "WinUSB
-// (Winusb.sys) Installation for Developers"): the user picks "Universal Serial Bus devices > WinUsb Device" in
-// Device Manager, and a DeviceInterfaceGUIDs value under the device's Device Parameters key gives programs a
-// device interface to open. This writes that value first, so WinUSB registers the interface as soon as it loads;
-// no self-signed certificate or custom INF is involved.
+// WinUSB is part of Windows, in its own winusb.inf. BindWinUsb does what Device Manager does for "Let me pick >
+// Universal Serial Bus devices > WinUsb Device" (learn.microsoft.com, "WinUSB (Winusb.sys) Installation for
+// Developers"), and writes a DeviceInterfaceGUIDs value under the device's Device Parameters key first, which gives
+// programs a device interface to open. No certificate and no INF of our own are involved.
 #pragma once
 
 #include <windows.h>
@@ -15,7 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "firstinstall/dfu.h"
+#include "installer/dfu.h"
+#include "installer/flash.h"
 
 namespace fi {
 
@@ -42,15 +42,9 @@ bool CyclePort(const std::wstring& device, std::string* error);  // IOCTL_USB_HU
 bool SetInterfaceGuid(const std::wstring& instance, std::string* error);
 // Stops and starts the devnode's driver stack, so a WinUSB already bound re-reads that value.
 bool RestartNode(const std::wstring& instance, std::string* error);
-// Device Manager's properties dialog for the devnode (its Driver tab has "Update driver").
-void OpenProperties(const std::wstring& instance);
-
-// Driver packages that claim Avid's update interface or update mode (USB\VID_0DBA&PID_3000&MI_00, PID_3001) with
-// a driver other than WinUSB: by default the driver store's copies, %windir%\INF\oem*.inf. Avid's dgmbx2fu.inf
-// (service MBX2DFU) installs as one. With it there, Windows puts it on update mode by itself, and Device
-// Manager's "Let me pick" then lists only drivers of its class (Universal Serial Bus controllers), not WinUSB
-// (Universal Serial Bus devices), so it has to be uninstalled first. A WinUSB package (Zadig's) is fine.
-std::vector<std::string> UpdateModeDriverPackages(const std::wstring& folder = {}, const wchar_t* pattern = L"oem*.inf");
+// Puts Windows' own WinUSB driver on the devnode, whatever driver it has, and waits until kDfuInterfaceGuid can be
+// opened on it. Needs administrator rights.
+bool BindWinUsb(const std::wstring& instance, std::string* error);
 
 class WinUsbDfu : public dfu::Transport {
  public:
@@ -72,6 +66,20 @@ class WinUsbDfu : public dfu::Transport {
   HANDLE file_ = INVALID_HANDLE_VALUE;
   WINUSB_INTERFACE_HANDLE usb_ = nullptr;
   uint8_t interface_ = 0;
+};
+
+// The install sequence's USB side on Windows (flash.h).
+class WindowsUsb : public UsbSystem {
+ public:
+  explicit WindowsUsb(std::function<void(const std::string&)> log) : log_(std::move(log)) {}
+  Found Scan() override;
+  bool Prepare(Mode mode, std::string* error) override;
+  std::unique_ptr<dfu::Transport> Open(Mode mode, std::string* error) override;
+  bool Reset(Mode mode, std::string* error) override;
+  void Sleep(uint32_t ms) override { ::Sleep(ms); }
+
+ private:
+  std::function<void(const std::string&)> log_;
 };
 
 std::string Win32Text(DWORD error);

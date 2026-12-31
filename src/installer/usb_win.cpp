@@ -1,9 +1,12 @@
-#include "firstinstall/usb_win.h"
+#include "installer/usb_win.h"
 
 #include <cfgmgr32.h>
+#include <objbase.h>
 #include <setupapi.h>
+#include <newdev.h>
 #include <winioctl.h>
-#include <initguid.h>  // defines GUID_DEVINTERFACE_USB_HUB in this translation unit
+#include <initguid.h>  // defines GUID_DEVINTERFACE_USB_HUB and the DEVPKEYs in this translation unit
+#include <devpkey.h>
 #include <usbiodef.h>
 #undef LowSpeed  // winusbio.h's device-speed constant is a field name in usbioctl.h
 #include <usbioctl.h>
@@ -136,6 +139,17 @@ std::string Narrow(const std::wstring& text) {
   return out;
 }
 
+bool IsMboxName(const std::wstring& instance) {
+  DEVINST node = 0;
+  wchar_t name[128] = {};
+  DEVPROPTYPE type = 0;
+  ULONG size = sizeof name - sizeof(wchar_t);
+  return CM_Locate_DevNodeW(&node, const_cast<wchar_t*>(instance.c_str()), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS &&
+         CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_BusReportedDeviceDesc, &type, reinterpret_cast<BYTE*>(name),
+                                  &size, 0) == CR_SUCCESS &&
+         wcscmp(name, L"Mbox 2 Mini") == 0;
+}
+
 std::vector<UsbNode> FindNodes(const std::wstring& hardware_id) {
   std::vector<UsbNode> nodes;
   HDEVINFO set = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
@@ -248,51 +262,173 @@ bool RestartNode(const std::wstring& instance, std::string* error) {
   return ok;
 }
 
-void OpenProperties(const std::wstring& instance) {
-  wchar_t system[MAX_PATH] = {};
-  GetSystemDirectoryW(system, MAX_PATH);
-  std::wstring command = std::wstring(L"\"") + system + L"\\rundll32.exe\" devmgr.dll,DeviceProperties_RunDLL /DeviceID \"" +
-                         instance + L"\"";
-  STARTUPINFOW si{sizeof si};
-  PROCESS_INFORMATION pi{};
-  if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+namespace {
+
+// winusb.inf's "WinUsb Device" entry is found by its hardware ID, so it works in every display language.
+constexpr wchar_t kWinUsbId[] = L"USB\\MS_COMP_WINUSB";
+constexpr GUID kUsbDeviceClass = {0x88bae032, 0x5a81, 0x49f0, {0xbc, 0x3d, 0xa4, 0xff, 0x13, 0x82, 0x16, 0xd6}};
+
+bool IsWinUsbEntry(HDEVINFO set, SP_DEVINFO_DATA* dev, SP_DRVINFO_DATA_W* driver) {
+  DWORD size = 0;
+  SetupDiGetDriverInfoDetailW(set, dev, driver, nullptr, 0, &size);
+  if (size < sizeof(SP_DRVINFO_DETAIL_DATA_W)) size = sizeof(SP_DRVINFO_DETAIL_DATA_W);
+  std::vector<uint8_t> buffer(size + 2 * sizeof(wchar_t));
+  auto* detail = reinterpret_cast<SP_DRVINFO_DETAIL_DATA_W*>(buffer.data());
+  detail->cbSize = sizeof(SP_DRVINFO_DETAIL_DATA_W);
+  if (!SetupDiGetDriverInfoDetailW(set, dev, driver, detail, size, nullptr)) return false;
+  for (const wchar_t* id = detail->HardwareID; *id; id += wcslen(id) + 1) {
+    if (_wcsicmp(id, kWinUsbId) == 0) return true;
+  }
+  return false;
+}
+
+// Selects "WinUsb Device" from Windows' winusb.inf for the devnode and installs it.
+bool InstallWinUsb(HDEVINFO set, SP_DEVINFO_DATA* dev, std::string* error) {
+  // The class driver list holds the drivers of the device's own class, so it needs WinUSB's class first.
+  wchar_t guid[64] = {};
+  StringFromGUID2(kUsbDeviceClass, guid, 64);
+  if (!SetupDiSetDeviceRegistryPropertyW(set, dev, SPDRP_CLASSGUID, reinterpret_cast<const BYTE*>(guid),
+                                         static_cast<DWORD>((wcslen(guid) + 1) * sizeof(wchar_t)))) {
+    *error = "setting its class: " + Win32Text(GetLastError());
+    return false;
+  }
+  SP_DEVINSTALL_PARAMS_W params{sizeof params};
+  if (!SetupDiGetDeviceInstallParamsW(set, dev, &params)) {
+    *error = "install parameters: " + Win32Text(GetLastError());
+    return false;
+  }
+  wchar_t windows[MAX_PATH] = {};
+  GetWindowsDirectoryW(windows, MAX_PATH);
+  swprintf(params.DriverPath, MAX_PATH, L"%ls\\INF\\winusb.inf", windows);
+  params.Flags |= DI_ENUMSINGLEINF | DI_QUIETINSTALL;
+  params.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
+  if (!SetupDiSetDeviceInstallParamsW(set, dev, &params) || !SetupDiBuildDriverInfoList(set, dev, SPDIT_CLASSDRIVER)) {
+    *error = "listing Windows' WinUSB driver: " + Win32Text(GetLastError());
+    return false;
+  }
+  bool ok = false;
+  SP_DRVINFO_DATA_W driver{sizeof driver};
+  *error = "Windows' winusb.inf has no \"WinUsb Device\"";
+  for (DWORD i = 0; SetupDiEnumDriverInfoW(set, dev, SPDIT_CLASSDRIVER, i, &driver); ++i) {
+    if (!IsWinUsbEntry(set, dev, &driver)) continue;
+    BOOL reboot = FALSE;
+    ok = SetupDiSetSelectedDriverW(set, dev, &driver) && DiInstallDevice(nullptr, set, dev, &driver, 0, &reboot);
+    if (!ok) *error = "installing WinUSB: " + Win32Text(GetLastError());
+    break;
+  }
+  SetupDiDestroyDriverInfoList(set, dev, SPDIT_CLASSDRIVER);
+  return ok;
+}
+
+bool WaitForInterface(const std::wstring& instance, int ms) {
+  for (int waited = 0;; waited += 100) {
+    if (!FindInterface(kDfuInterfaceGuid, instance).empty()) return true;
+    if (waited >= ms) return false;
+    ::Sleep(100);
   }
 }
 
-std::vector<std::string> UpdateModeDriverPackages(const std::wstring& folder_in, const wchar_t* pattern) {
-  std::vector<std::string> found;
-  std::wstring folder = folder_in;
-  if (folder.empty()) {
-    wchar_t windows[MAX_PATH] = {};
-    GetWindowsDirectoryW(windows, MAX_PATH);
-    folder = std::wstring(windows) + L"\\INF";
+}  // namespace
+
+bool BindWinUsb(const std::wstring& instance, std::string* error) {
+  if (!FindInterface(kDfuInterfaceGuid, instance).empty()) return true;
+  if (!SetInterfaceGuid(instance, error)) return false;
+  HDEVINFO set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
+  if (set == INVALID_HANDLE_VALUE) {
+    *error = Win32Text(GetLastError());
+    return false;
   }
-  folder += L"\\";
-  WIN32_FIND_DATAW entry;
-  HANDLE search = FindFirstFileW((folder + pattern).c_str(), &entry);
-  if (search == INVALID_HANDLE_VALUE) return found;
-  do {
-    HANDLE file = CreateFileW((folder + entry.cFileName).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE) continue;
-    std::vector<uint8_t> bytes(std::min<DWORD>(entry.nFileSizeLow, 4u << 20));
-    DWORD got = 0;
-    ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr);
-    CloseHandle(file);
-    bytes.resize(got);
-    const bool utf16 = got >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE;  // else ANSI or UTF-8
-    std::string text;
-    for (size_t i = utf16 ? 2 : 0; i < bytes.size(); i += utf16 ? 2 : 1) {
-      text += static_cast<char>(toupper(bytes[i]));
+  SP_DEVINFO_DATA dev{sizeof dev};
+  bool ok = SetupDiOpenDeviceInfoW(set, instance.c_str(), nullptr, 0, &dev) != FALSE;
+  if (!ok) {
+    *error = "opening the device: " + Win32Text(GetLastError());
+  } else {
+    ok = InstallWinUsb(set, &dev, error);
+  }
+  SetupDiDestroyDeviceInfoList(set);
+  if (!ok) return false;
+  if (WaitForInterface(instance, 5000)) return true;
+  // The install may have reset the Device Parameters: write the interface GUID again and restart the device.
+  if (!SetInterfaceGuid(instance, error) || !RestartNode(instance, error)) return false;
+  if (WaitForInterface(instance, 5000)) return true;
+  *error = "WinUSB is on, but Windows didn't open its interface";
+  return false;
+}
+
+// ---- The install sequence's USB side ------------------------------------------------------------------------------
+
+namespace {
+
+constexpr wchar_t kAvidDevice[] = L"USB\\VID_0DBA&PID_3000";
+constexpr wchar_t kUpdateDevice[] = L"USB\\VID_0DBA&PID_3001";
+constexpr wchar_t kTiBootDevice[] = L"USB\\VID_0451&PID_3200";
+constexpr const wchar_t* kOpenDevices[] = {L"USB\\VID_1209&PID_4D32", L"USB\\VID_1209&PID_0001"};
+
+// The devnode that carries the DFU interface: interface 0 of the composite device in normal mode, the whole
+// device in update mode (it has one interface).
+std::wstring DfuNode(Mode mode) {
+  if (mode == Mode::Avid) {
+    auto nodes = FindNodes(std::wstring(kAvidDevice) + L"&MI_00");
+    return nodes.empty() ? std::wstring() : nodes[0].instance;
+  }
+  auto nodes = FindNodes(std::wstring(kUpdateDevice) + L"&MI_00");
+  if (nodes.empty()) nodes = FindNodes(kUpdateDevice);
+  return nodes.empty() ? std::wstring() : nodes[0].instance;
+}
+
+}  // namespace
+
+Found WindowsUsb::Scan() {
+  Found found;
+  int count = 0;
+  auto add = [&](const wchar_t* id, Mode mode) {
+    for (const UsbNode& node : FindNodes(id)) {
+      ++count;
+      found = {mode, node.revision};
     }
-    const bool claims = text.find("VID_0DBA&PID_3001") != std::string::npos ||
-                        text.find("VID_0DBA&PID_3000&MI_00") != std::string::npos;
-    if (claims && text.find("WINUSB.INF") == std::string::npos) found.push_back(Narrow(entry.cFileName));
-  } while (FindNextFileW(search, &entry));
-  FindClose(search);
+  };
+  add(kAvidDevice, Mode::Avid);
+  add(kUpdateDevice, Mode::Update);
+  add(kTiBootDevice, Mode::TiBoot);
+  // 1209:0001 is a test ID other gadgets carry too; alone it counts only with the firmware's product name.
+  add(kOpenDevices[0], Mode::Open);
+  for (const UsbNode& node : FindNodes(kOpenDevices[1])) {
+    if (IsMboxName(node.instance)) ++count, found = {Mode::Open, node.revision};
+  }
+  if (count > 1) found.mode = Mode::Several;
   return found;
+}
+
+bool WindowsUsb::Prepare(Mode mode, std::string* error) {
+  std::wstring node;
+  for (int waited = 0; waited < 10000 && (node = DfuNode(mode)).empty(); waited += 250) ::Sleep(250);
+  if (node.empty()) {
+    *error = mode == Mode::Avid ? "Windows doesn't list it. If Avid's Mbox driver is installed, uninstall it and restart"
+                                : "Windows doesn't list it";
+    return false;
+  }
+  if (log_) log_("WinUSB for " + Narrow(node));
+  return BindWinUsb(node, error);
+}
+
+std::unique_ptr<dfu::Transport> WindowsUsb::Open(Mode mode, std::string* error) {
+  const std::wstring node = DfuNode(mode);
+  if (node.empty()) {
+    *error = "it's gone";
+    return nullptr;
+  }
+  auto usb = std::make_unique<WinUsbDfu>();
+  if (!usb->Open(node, 0, error)) return nullptr;
+  return usb;
+}
+
+bool WindowsUsb::Reset(Mode mode, std::string* error) {
+  auto nodes = FindNodes(mode == Mode::Avid ? kAvidDevice : kUpdateDevice);
+  if (nodes.empty()) {
+    *error = "it's gone";
+    return false;
+  }
+  return CyclePort(nodes[0].instance, error);
 }
 
 bool WinUsbDfu::Open(const std::wstring& instance, uint8_t interface_number, std::string* error) {

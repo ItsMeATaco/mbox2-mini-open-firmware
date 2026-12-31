@@ -1,6 +1,8 @@
-#include "firstinstall/dfu.h"
+#include "installer/dfu.h"
 
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace dfu {
 namespace {
@@ -135,6 +137,7 @@ DownloadResult Download(Transport& usb, const std::vector<uint8_t>& image, uint1
   uint16_t block = 0;
   for (size_t offset = 0; offset < image.size(); ++block) {
     const uint16_t n = static_cast<uint16_t>(std::min<size_t>(transfer_size, image.size() - offset));
+    r.sent_any = true;
     if (!usb.Out(kDnload, block, image.data() + offset, n, &error)) {
       return fail("DNLOAD of block " + std::to_string(block) + " (byte " + std::to_string(offset) + "): " + error);
     }
@@ -155,6 +158,13 @@ DownloadResult Download(Transport& usb, const std::vector<uint8_t>& image, uint1
       r.ok = true;
       r.left_in_manifest = true;
       log("the device stopped answering during manifestation (" + error + "): it may have restarted by itself");
+      return r;
+    }
+    if (s.state == kAvidFinished) {  // before the status check: it comes with status 14
+      r.ok = true;
+      r.avid_end = true;
+      r.final_state = s.state;
+      log("update mode finished (Avid's final state)");
       return r;
     }
     if (s.status != 0) {

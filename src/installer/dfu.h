@@ -23,6 +23,12 @@ enum State : uint8_t {
   kManifest = 7, kManifestWaitReset = 8, kUploadIdle = 9, kDfuError = 10,
 };
 
+// What Avid's firmware 1.40 reports after the zero-length block that ends a complete download, instead of the
+// specification's manifestation states: state 13 with status 14, for good. By then the EEPROM holds the whole image,
+// and the next USB reset restarts the chip into it. Found by running the firmware as a black box in an emulator of
+// the chip, with Avid's own image as well as the open firmware's.
+constexpr uint8_t kAvidFinished = 13;
+
 struct Status {
   uint8_t status = 0;      // 0 = OK, else an error code (StatusName)
   uint32_t poll_ms = 0;    // bwPollTimeout: wait this long before the next GETSTATUS
@@ -64,7 +70,9 @@ bool Detach(Transport& usb, uint16_t timeout_ms, std::string* error);
 
 struct DownloadResult {
   bool ok = false;
+  bool sent_any = false;          // a block was sent, so the device may have changed something
   bool left_in_manifest = false;  // the device stopped answering after the last block: it may have reset itself
+  bool avid_end = false;          // it ended in Avid's own final state (kAvidFinished)
   uint8_t final_state = 0;
   std::string error;
 };

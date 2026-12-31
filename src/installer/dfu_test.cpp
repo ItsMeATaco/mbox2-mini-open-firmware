@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "firstinstall/dfu.h"
+#include "installer/dfu.h"
 
 using namespace dfu;
 
